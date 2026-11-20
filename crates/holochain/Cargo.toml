@@ -36,7 +36,7 @@ holochain_serialized_bytes = "=0.0.57"
 holochain_state = { version = "^0.7.1", path = "../holochain_state" }
 holochain_types = { version = "^0.7.1", path = "../holochain_types" }
 holochain_util = { version = "^0.7.1", path = "../holochain_util" }
-holochain_wasmer_host = { version = "=0.0.103", default-features = false, features = [
+holochain_wasmer_host = { version = "=0.0.104", default-features = false, features = [
   "error-as-host",
 ] }
 holochain_websocket = { version = "^0.7.1", path = "../holochain_websocket" }
