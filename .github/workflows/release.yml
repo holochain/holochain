@@ -478,8 +478,7 @@ jobs:
           MM_CHANNEL_ID: "cdxeytdc97ff3e1jbdzgyfcduo"
         run: |
           if [[ "${STATUS}" == "success" ]]; then
-            # All releases are now automatically reported, no need for a special case when the release succeeds.
-            exit 0
+            holochain_status="success :white_check_mark: [log](${WORKFLOW_RUN_URL})"
           elif [[ "${RELEASABLE_CRATES}" == "false" ]]; then
             holochain_status="no changes to release :ballot_box_with_check: [log](${WORKFLOW_RUN_URL})"
           else
