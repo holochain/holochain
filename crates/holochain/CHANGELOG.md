@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
-- Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. Nagle's algorithm is now disabled (`TCP_NODELAY`) on websocket connections the conductor accepts and on outgoing connections made with `holochain_websocket`.
+- Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. Nagle's algorithm is now disabled (`TCP_NODELAY`) on websocket connections the conductor accepts and on outgoing connections made with `holochain_websocket`. \#6084
 
 ## 0.8.0-dev.17
 
