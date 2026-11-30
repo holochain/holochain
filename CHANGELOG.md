@@ -14,6 +14,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bump holonix rust version to 1.71.1. [\#2660](https://github.com/holochain/holochain/pull/2660)
 - Add `override` to `devSells.holonix` and `packages.holochain` [\#2862](https://github.com/holochain/holochain/pull/2862)
 
+# 20261130.054810
+
+## [hcterm-0.8.0-dev.17](crates/hcterm/CHANGELOG.md#0.8.0-dev.17)
+
+## [holochain\_cli-0.8.0-dev.18](crates/holochain_cli/CHANGELOG.md#0.8.0-dev.18)
+
+## [holochain\_cli\_bundle-0.8.0-dev.15](crates/holochain_cli_bundle/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_cli\_client-0.8.0-dev.18](crates/holochain_cli_client/CHANGELOG.md#0.8.0-dev.18)
+
+## [holochain\_cli\_sandbox-0.8.0-dev.18](crates/holochain_cli_sandbox/CHANGELOG.md#0.8.0-dev.18)
+
+## [holochain\_client-0.10.0-dev.17](crates/holochain_client/CHANGELOG.md#0.10.0-dev.17)
+
+## [holochain-0.8.0-dev.17](crates/holochain/CHANGELOG.md#0.8.0-dev.17)
+
+- Fix the conductor failing to start with an in-process lair keystore when the lair root path is too long for a unix domain socket, which prevented Holochain from booting on iOS. \#5977
+- Fix `hc sandbox generate --run` failing to start the conductor with `StoreAlreadyOwned` when the sandbox uses an in-process lair keystore, by waiting for the conductor that installs the app to exit before starting another one on the same sandbox. \#5977
+- Fix in-process lair keystore option to actually start it in-process. Formerly it was started as a standalone process counter to what the variant said.
+- Fix the time-slice and earliest-timestamp op-store reads, which kitsune2 issues for every sector on each 15-minute DHT update and when a space is created, scanning every action in the DHT. They now express the arc as location ranges and read them through a new `ChainOp(storage_center_loc)` index, so an idle conductor no longer keeps a core busy after each update and cell startup no longer stalls as the store grows. Existing databases gain the index on the next conductor start. \#5726
+
+## [holochain\_cascade-0.8.0-dev.17](crates/holochain_cascade/CHANGELOG.md#0.8.0-dev.17)
+
+## [holochain\_conductor\_config-0.8.0-dev.15](crates/holochain_conductor_config/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_wasm\_test\_utils-0.8.0-dev.15](crates/holochain_wasm_test_utils/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_websocket-0.8.0-dev.15](crates/holochain_websocket/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_p2p-0.8.0-dev.17](crates/holochain_p2p/CHANGELOG.md#0.8.0-dev.17)
+
+## [holochain\_state-0.8.0-dev.17](crates/holochain_state/CHANGELOG.md#0.8.0-dev.17)
+
+## [holochain\_data-0.8.0-dev.17](crates/holochain_data/CHANGELOG.md#0.8.0-dev.17)
+
+## [holochain\_conductor\_api-0.8.0-dev.15](crates/holochain_conductor_api/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_keystore-0.8.0-dev.15](crates/holochain_keystore/CHANGELOG.md#0.8.0-dev.15)
+
+## [holochain\_types-0.8.0-dev.15](crates/holochain_types/CHANGELOG.md#0.8.0-dev.15)
+
 # 20261123.052108
 
 ## [hcterm-0.8.0-dev.16](crates/hcterm/CHANGELOG.md#0.8.0-dev.16)
