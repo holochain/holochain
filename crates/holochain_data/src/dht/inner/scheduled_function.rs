@@ -178,6 +178,80 @@ where
     Ok(result.rows_affected())
 }
 
+/// Delete and return the live ephemeral scheduled-function rows for `author`
+/// at `now`, as `(zome_name, scheduled_fn, maybe_schedule_blob)` tuples.
+///
+/// Listing and deleting are a single statement, so a row committed by another
+/// writer after this call is never removed without being returned; it stays
+/// for a later pass.
+pub(crate) async fn take_live_ephemeral_scheduled_functions<'e, E>(
+    executor: E,
+    author: &AgentPubKey,
+    now: Timestamp,
+) -> sqlx::Result<Vec<(String, String, Vec<u8>)>>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        zome_name: String,
+        scheduled_fn: String,
+        maybe_schedule: Vec<u8>,
+    }
+
+    let rows: Vec<Row> = sqlx::query_as(
+        "DELETE FROM ScheduledFunction
+         WHERE ephemeral = 1 AND author = ? AND start_at <= ? AND ? <= end_at
+         RETURNING zome_name, scheduled_fn, maybe_schedule",
+    )
+    .bind(author.get_raw_36())
+    .bind(now.as_micros())
+    .bind(now.as_micros())
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.zome_name, r.scheduled_fn, r.maybe_schedule))
+        .collect())
+}
+
+/// Return live persisted (non-ephemeral) scheduled-function rows for `author`
+/// at `now`, as `(zome_name, scheduled_fn, maybe_schedule_blob)` tuples ordered
+/// by `start_at ASC`.
+pub(crate) async fn get_live_persisted_scheduled_functions<'e, E>(
+    executor: E,
+    author: &AgentPubKey,
+    now: Timestamp,
+) -> sqlx::Result<Vec<(String, String, Vec<u8>)>>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        zome_name: String,
+        scheduled_fn: String,
+        maybe_schedule: Vec<u8>,
+    }
+
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT zome_name, scheduled_fn, maybe_schedule
+         FROM ScheduledFunction
+         WHERE ephemeral = 0 AND author = ? AND start_at <= ? AND ? <= end_at
+         ORDER BY start_at ASC",
+    )
+    .bind(author.get_raw_36())
+    .bind(now.as_micros())
+    .bind(now.as_micros())
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.zome_name, r.scheduled_fn, r.maybe_schedule))
+        .collect())
+}
+
 /// Delete every ephemeral scheduled-function row in the store, regardless of
 /// author or liveness. Returns the number of rows deleted.
 ///
@@ -420,5 +494,120 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn take_live_ephemeral_returns_only_live_rows_for_author() {
+        let db = test_open_db(dht_id()).await.unwrap();
+        let alice = agent(1);
+        let bob = agent(2);
+        let payload = b"schedule";
+        let now = Timestamp::from_micros(200);
+
+        // Live ephemeral row for alice: taken.
+        db.upsert_scheduled_function(InsertScheduledFunction {
+            author: &alice,
+            zome_name: "z",
+            scheduled_fn: "live",
+            maybe_schedule: payload,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::from_micros(300),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+        // Future ephemeral row for alice: not live at `now`, so untouched.
+        db.upsert_scheduled_function(InsertScheduledFunction {
+            author: &alice,
+            zome_name: "z",
+            scheduled_fn: "future",
+            maybe_schedule: payload,
+            start_at: Timestamp::from_micros(400),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+        // Expired ephemeral row for alice: not live at `now`, so untouched.
+        db.upsert_scheduled_function(InsertScheduledFunction {
+            author: &alice,
+            zome_name: "z",
+            scheduled_fn: "expired",
+            maybe_schedule: payload,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(100),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+        // Live persisted row for alice: not ephemeral, so untouched.
+        db.upsert_scheduled_function(InsertScheduledFunction {
+            author: &alice,
+            zome_name: "z",
+            scheduled_fn: "persisted",
+            maybe_schedule: payload,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::from_micros(300),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+        // Live ephemeral row for bob: different author, so untouched.
+        db.upsert_scheduled_function(InsertScheduledFunction {
+            author: &bob,
+            zome_name: "z",
+            scheduled_fn: "bob",
+            maybe_schedule: payload,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::from_micros(300),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+        let taken = db
+            .take_live_ephemeral_scheduled_functions(&alice, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            taken,
+            vec![("z".to_string(), "live".to_string(), payload.to_vec())]
+        );
+
+        // The claimed row is gone; every other row is still there.
+        assert!(!db
+            .as_ref()
+            .is_function_scheduled(&alice, "z", "live")
+            .await
+            .unwrap());
+        for (author, name) in [
+            (&alice, "future"),
+            (&alice, "expired"),
+            (&alice, "persisted"),
+            (&bob, "bob"),
+        ] {
+            assert!(
+                db.as_ref()
+                    .is_function_scheduled(author, "z", name)
+                    .await
+                    .unwrap(),
+                "{name} should still be scheduled"
+            );
+        }
+
+        // The live persisted read sees only the persisted row.
+        let persisted = db
+            .as_ref()
+            .get_live_persisted_scheduled_functions(&alice, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            persisted,
+            vec![("z".to_string(), "persisted".to_string(), payload.to_vec())]
+        );
     }
 }

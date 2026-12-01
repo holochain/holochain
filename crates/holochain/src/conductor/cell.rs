@@ -231,25 +231,15 @@ impl Cell {
         let live_fns = self
             .space
             .dht_store
-            .live_scheduled_functions(&author, now)
+            .take_live_scheduled_functions(&author, now)
             .await;
 
         match live_fns {
             // Cannot proceed if we don't know what to run.
             Err(e) => {
-                error!("error calling scheduled fn: {:?}", e);
+                error!("error taking live scheduled functions: {:?}", e);
             }
             Ok(live_fns) => {
-                let author_for_new_db = self.id.agent_pubkey().clone();
-                if let Err(e) = self
-                    .space
-                    .dht_store
-                    .delete_live_ephemeral_scheduled_functions(&author_for_new_db, now)
-                    .await
-                {
-                    error!("error deleting live ephemeral scheduled functions: {:?}", e);
-                }
-
                 let mut tasks = vec![];
                 let mut dispatched: Vec<(ScheduledFn, bool)> = Vec::with_capacity(live_fns.len());
                 for (scheduled_fn, schedule, ephemeral) in &live_fns {
@@ -341,7 +331,7 @@ impl Cell {
                             if let Err(e) = self
                                 .space
                                 .dht_store
-                                .unschedule_function(&author_for_new_db, &scheduled_fn)
+                                .unschedule_function(&author, &scheduled_fn)
                                 .await
                             {
                                 error!("error unscheduling function {:?}: {:?}", scheduled_fn, e);
@@ -354,7 +344,7 @@ impl Cell {
                                 .space
                                 .dht_store
                                 .upsert_scheduled_function(
-                                    &author_for_new_db,
+                                    &author,
                                     &scheduled_fn,
                                     &maybe_schedule,
                                     now,
@@ -371,7 +361,7 @@ impl Cell {
                                 if let Err(e2) = self
                                     .space
                                     .dht_store
-                                    .unschedule_function(&author_for_new_db, &scheduled_fn)
+                                    .unschedule_function(&author, &scheduled_fn)
                                     .await
                                 {
                                     error!(

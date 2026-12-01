@@ -200,6 +200,10 @@ impl DhtStore<DbWrite<Dht>> {
 
     /// Delete all live ephemeral scheduled-function rows for `author` at or
     /// before `now`. Returns the number of rows deleted.
+    ///
+    /// This is a bulk cleanup helper: the rows are deleted without being
+    /// returned, so it must not be used to claim work for dispatch. Use
+    /// [`Self::take_live_scheduled_functions`] for that.
     pub async fn delete_live_ephemeral_scheduled_functions(
         &self,
         author: &AgentPubKey,
@@ -398,6 +402,52 @@ impl DhtStore<DbWrite<Dht>> {
                 ephemeral,
             ));
         }
+        Ok(result)
+    }
+
+    /// Return every scheduled function that is live at `now` and atomically
+    /// remove the live ephemeral ones.
+    ///
+    /// Ephemeral rows are deleted by the same statement that returns them, so
+    /// the caller dispatches exactly the rows that were claimed. A row written
+    /// by a concurrent source-chain flush after this call is not removed; it
+    /// stays for a later pass. Persisted rows are returned but left in place
+    /// for the caller to reschedule or unschedule from the zome-call result.
+    pub async fn take_live_scheduled_functions(
+        &self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> StateQueryResult<Vec<(ScheduledFn, Option<Schedule>, bool)>> {
+        let mut tx = self.db.begin().await?;
+        let ephemeral_rows = tx
+            .take_live_ephemeral_scheduled_functions(author, now)
+            .await?;
+        let persisted_rows = tx
+            .as_mut()
+            .get_live_persisted_scheduled_functions(author, now)
+            .await?;
+
+        let mut result = Vec::with_capacity(ephemeral_rows.len() + persisted_rows.len());
+        for (zome_name, fn_name, maybe_schedule_blob) in ephemeral_rows {
+            let maybe_schedule: Option<Schedule> =
+                holochain_serialized_bytes::decode(&maybe_schedule_blob)?;
+            result.push((
+                ScheduledFn::new(zome_name.into(), fn_name.into()),
+                maybe_schedule,
+                true,
+            ));
+        }
+        for (zome_name, fn_name, maybe_schedule_blob) in persisted_rows {
+            let maybe_schedule: Option<Schedule> =
+                holochain_serialized_bytes::decode(&maybe_schedule_blob)?;
+            result.push((
+                ScheduledFn::new(zome_name.into(), fn_name.into()),
+                maybe_schedule,
+                false,
+            ));
+        }
+
+        tx.commit().await?;
         Ok(result)
     }
 

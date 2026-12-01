@@ -3111,3 +3111,47 @@ mod publish_query {
         assert_eq!(ops_to_publish(&dht_store, &agent).await.len(), 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn take_live_scheduled_functions_claims_a_row_committed_during_the_take() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let author = agent(3);
+    let now = Timestamp::from_micros(200);
+    let maybe_schedule = crate::schedule::serialize_maybe_schedule(&None).unwrap();
+
+    // A source-chain flush is in flight: it has written and stamped its
+    // ephemeral row with the flush start, but has not committed yet.
+    let mut flush = store.db.begin().await.unwrap();
+    flush
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &maybe_schedule,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+    // A scheduler pass starts while the flush holds the write lock. Its claim
+    // must wait for the commit and then return the row.
+    let take = store.take_live_scheduled_functions(&author, now);
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        flush.commit().await.unwrap();
+    };
+    let (rows, ()) = tokio::join!(take, commit);
+    let rows = rows.unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, ScheduledFn::new("z".into(), "f".into()));
+    assert_eq!(rows[0].1, None);
+    assert!(rows[0].2);
+    assert!(!store
+        .as_read()
+        .is_function_scheduled(&author, &ScheduledFn::new("z".into(), "f".into()))
+        .await
+        .unwrap());
+}

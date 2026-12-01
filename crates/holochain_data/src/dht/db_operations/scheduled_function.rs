@@ -42,6 +42,17 @@ impl DbRead<Dht> {
         let mut conn = self.timed_conn().await?;
         scheduled_function::is_function_scheduled(&mut *conn, author, zome_name, scheduled_fn).await
     }
+
+    /// Return live persisted (non-ephemeral) scheduled-function rows for
+    /// `author` at `now`, ordered by `start_at ASC`.
+    pub async fn get_live_persisted_scheduled_functions(
+        &self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> sqlx::Result<Vec<(String, String, Vec<u8>)>> {
+        let mut conn = self.timed_conn().await?;
+        scheduled_function::get_live_persisted_scheduled_functions(&mut *conn, author, now).await
+    }
 }
 
 impl DbWrite<Dht> {
@@ -51,6 +62,16 @@ impl DbWrite<Dht> {
         f: InsertScheduledFunction<'_>,
     ) -> sqlx::Result<u64> {
         scheduled_function::upsert_scheduled_function(self.pool(), f).await
+    }
+
+    /// Delete and return the live ephemeral scheduled-function rows for
+    /// `author` at `now`.
+    pub async fn take_live_ephemeral_scheduled_functions(
+        &self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> sqlx::Result<Vec<(String, String, Vec<u8>)>> {
+        scheduled_function::take_live_ephemeral_scheduled_functions(self.pool(), author, now).await
     }
 
     /// Delete the scheduled-function row for the given `(author, zome_name, scheduled_fn)` tuple.
