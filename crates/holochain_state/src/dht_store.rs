@@ -376,6 +376,29 @@ impl DhtStore<DbWrite<Dht>> {
             .await?)
     }
 
+    /// Delete the persisted scheduled-function row for `scheduled_fn` owned by
+    /// `author`, leaving an ephemeral replacement written at the same key in
+    /// place.
+    ///
+    /// Use this to apply a persisted invocation's "no next schedule" result:
+    /// a `schedule()` call made while the invocation was running replaces the
+    /// row with an ephemeral one, and that newer request must survive. Returns
+    /// the number of rows deleted.
+    pub async fn unschedule_persisted_function(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+    ) -> DhtStoreResult<u64> {
+        Ok(self
+            .db
+            .delete_persisted_scheduled_function(
+                author,
+                scheduled_fn.zome_name().0.as_ref(),
+                scheduled_fn.fn_name().0.as_str(),
+            )
+            .await?)
+    }
+
     /// Return the live scheduled functions for `author` at `now`.
     ///
     /// A function is "live" when `start_at <= now AND now <= end_at`.

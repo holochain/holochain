@@ -3155,3 +3155,84 @@ async fn take_live_scheduled_functions_claims_a_row_committed_during_the_take() 
         .await
         .unwrap());
 }
+
+#[tokio::test]
+async fn unschedule_persisted_function_preserves_a_replacement() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let author = agent(4);
+    let scheduled_fn = ScheduledFn::new("z".into(), "f".into());
+    let persisted_blob = crate::schedule::serialize_maybe_schedule(&Some(Schedule::Persisted(
+        "* * * * * * *".into(),
+    )))
+    .unwrap();
+    let ephemeral_blob = crate::schedule::serialize_maybe_schedule(&None).unwrap();
+
+    // The persisted row the scheduler took before invoking the function.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+    // While the function was running, a `schedule("f")` call replaced it with
+    // an ephemeral row at the same key.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &ephemeral_blob,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+    // The function returned no next schedule. Only the persisted row may be
+    // removed, so the replacement survives.
+    let deleted = store
+        .unschedule_persisted_function(&author, &scheduled_fn)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 0);
+    assert!(store
+        .as_read()
+        .is_function_scheduled(&author, &scheduled_fn)
+        .await
+        .unwrap());
+
+    // With no replacement, the persisted row is removed.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    let deleted = store
+        .unschedule_persisted_function(&author, &scheduled_fn)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(!store
+        .as_read()
+        .is_function_scheduled(&author, &scheduled_fn)
+        .await
+        .unwrap());
+}

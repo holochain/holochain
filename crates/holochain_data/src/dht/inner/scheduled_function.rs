@@ -78,6 +78,34 @@ where
     Ok(result.rows_affected())
 }
 
+/// Delete the persisted (non-ephemeral) scheduled-function row for the given
+/// `(author, zome_name, scheduled_fn)` tuple.
+///
+/// Returns the number of rows deleted (0 if only an ephemeral replacement was
+/// written at the same key). A `schedule()` call made while a persisted
+/// invocation is running replaces the row with an ephemeral one; that newer
+/// request is left in place.
+pub(crate) async fn delete_persisted_scheduled_function<'e, E>(
+    executor: E,
+    author: &AgentPubKey,
+    zome_name: &str,
+    scheduled_fn: &str,
+) -> sqlx::Result<u64>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let result = sqlx::query(
+        "DELETE FROM ScheduledFunction
+         WHERE author = ? AND zome_name = ? AND scheduled_fn = ? AND ephemeral = 0",
+    )
+    .bind(author.get_raw_36())
+    .bind(zome_name)
+    .bind(scheduled_fn)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Return persisted (non-ephemeral) scheduled-function rows for `author` whose
 /// `end_at` is before `now`, as `(zome_name, scheduled_fn, maybe_schedule_blob)` tuples.
 pub(crate) async fn get_expired_persisted_scheduled_functions<'e, E>(

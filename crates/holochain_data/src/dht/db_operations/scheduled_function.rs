@@ -86,6 +86,24 @@ impl DbWrite<Dht> {
             .await
     }
 
+    /// Delete the persisted (non-ephemeral) scheduled-function row for the
+    /// given `(author, zome_name, scheduled_fn)` tuple. Returns the number of
+    /// rows deleted; an ephemeral replacement at the same key is preserved.
+    pub async fn delete_persisted_scheduled_function(
+        &self,
+        author: &AgentPubKey,
+        zome_name: &str,
+        scheduled_fn: &str,
+    ) -> sqlx::Result<u64> {
+        scheduled_function::delete_persisted_scheduled_function(
+            self.pool(),
+            author,
+            zome_name,
+            scheduled_fn,
+        )
+        .await
+    }
+
     /// Delete all live ephemeral scheduled-function rows for `author` whose
     /// `start_at` is at or before `now`. Returns the number of rows deleted.
     pub async fn delete_live_ephemeral_scheduled_functions(

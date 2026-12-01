@@ -331,7 +331,7 @@ impl Cell {
                             if let Err(e) = self
                                 .space
                                 .dht_store
-                                .unschedule_function(&author, &scheduled_fn)
+                                .unschedule_persisted_function(&author, &scheduled_fn)
                                 .await
                             {
                                 error!("error unscheduling function {:?}: {:?}", scheduled_fn, e);
@@ -361,7 +361,7 @@ impl Cell {
                                 if let Err(e2) = self
                                     .space
                                     .dht_store
-                                    .unschedule_function(&author, &scheduled_fn)
+                                    .unschedule_persisted_function(&author, &scheduled_fn)
                                     .await
                                 {
                                     error!(
