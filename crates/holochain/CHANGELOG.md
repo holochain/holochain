@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent's whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
 - Bump kitsune2 to v0.5.4
 - Fix the conductor failing to start with an in-process lair keystore when the lair root path is too long for a unix domain socket, which prevented Holochain from booting on iOS. \#5977
 - Fix `hc sandbox generate --run` failing to start the conductor with `StoreAlreadyOwned` when the sandbox uses an in-process lair keystore, by waiting for the conductor that installs the app to exit before starting another one on the same sandbox. \#5977
