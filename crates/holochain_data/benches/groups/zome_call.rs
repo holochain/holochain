@@ -3,6 +3,7 @@
 use super::{configure, Rotate};
 use crate::{fixtures, runtime};
 use criterion::{BenchmarkId, Criterion, Throughput};
+use holochain_integrity_types::action::ActionType;
 
 pub fn zome_call(c: &mut Criterion) {
     let rt = runtime();
@@ -29,6 +30,34 @@ pub fn zome_call(c: &mut Criterion) {
             |b, _| {
                 b.to_async(rt).iter(|| async {
                     db.get_actions_by_author(authors.next().clone())
+                        .await
+                        .unwrap()
+                })
+            },
+        );
+        // The source chain query pre-filters, compared with the full chain
+        // load above: the init check (action type) and a sequence window.
+        g.bench_with_input(
+            BenchmarkId::new("get_actions_by_author_filtered_action_type", fx.size),
+            &fx.size,
+            |b, _| {
+                b.to_async(rt).iter(|| async {
+                    db.get_actions_by_author_filtered(
+                        authors.next(),
+                        Some(&[ActionType::InitZomesComplete]),
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                })
+            },
+        );
+        g.bench_with_input(
+            BenchmarkId::new("get_actions_by_author_filtered_seq_range", fx.size),
+            &fx.size,
+            |b, _| {
+                b.to_async(rt).iter(|| async {
+                    db.get_actions_by_author_filtered(authors.next(), None, Some((100, 109)))
                         .await
                         .unwrap()
                 })
