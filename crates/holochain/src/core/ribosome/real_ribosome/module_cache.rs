@@ -126,7 +126,7 @@ impl ModuleCache {
     async fn get_interpreted(
         &self,
         wasm_hash: &WasmHash,
-    ) -> Result<Arc<wasmer::Module>, wasmer::RuntimeError> {
+    ) -> Result<Arc<ModuleWithEngine>, wasmer::RuntimeError> {
         // Read the original source code for this WASM from the database.
         let maybe_code = self
             .wasm_store
@@ -148,12 +148,16 @@ impl ModuleCache {
             return Err(wasmer::RuntimeError::new("Missing WASM source"));
         };
 
-        let module = holochain_wasmer_host::module::wasmi::build_module(&source.content.code)?;
+        let module_with_engine = Arc::new(holochain_wasmer_host::module::wasmi::build_module(
+            &source.content.code,
+        )?);
 
         // Cache the module for the next use.
-        self.cache.insert(wasm_hash.clone(), module.clone()).await;
+        self.cache
+            .insert(wasm_hash.clone(), module_with_engine.clone())
+            .await;
 
-        Ok(module)
+        Ok(module_with_engine)
     }
 
     /// Check whether the specified WASM module is current cached in-memory.
@@ -281,6 +285,7 @@ mod tests {
     use holochain_types::prelude::{DnaWasm, DnaWasmHashed};
     use holochain_wasm_test_utils::TestWasm;
 
+    #[cfg(any(feature = "wasmer-sys-cranelift", feature = "wasmer-sys-llvm"))]
     mod engine_tracking {
         use super::*;
         use std::{
