@@ -7,10 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
-- Fix a scheduled function requested by a zome call being deleted without running when a scheduler pass listed the due rows before the call's source-chain flush committed but deleted them after; scheduler passes now atomically claim the ephemeral schedules they dispatch, so a schedule committed during a pass is dispatched by that pass or survives to the next one. \#6077
+## 0.7.2-rc.0
+
+- Fix a scheduled function requested by a zome call being deleted without running when a scheduler pass listed the due rows before the call’s source-chain flush committed but deleted them after; scheduler passes now atomically claim the ephemeral schedules they dispatch, so a schedule committed during a pass is dispatched by that pass or survives to the next one. \#6077
 - Fix a persisted scheduled function that returns no next schedule deleting an ephemeral schedule requested for it while the invocation was running; only the persisted row is now removed, so the new request survives. \#6077
 - Fix a persisted scheduled function that returns a next schedule overwriting an ephemeral schedule requested for it while the invocation was running; the newer request is now left in place to run and returns the next schedule when it does. \#6077
-- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent's whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
+- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent’s whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
 - Bump kitsune2 to v0.5.4
 - Fix the conductor failing to start with an in-process lair keystore when the lair root path is too long for a unix domain socket, which prevented Holochain from booting on iOS. \#5977
 - Fix `hc sandbox generate --run` failing to start the conductor with `StoreAlreadyOwned` when the sandbox uses an in-process lair keystore, by waiting for the conductor that installs the app to exit before starting another one on the same sandbox. \#5977
@@ -19,12 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Cache the Wasm module together with the engine it was compiled with to prevent memory leaks. Dropping a module does not remove the executable code from memory, until the engine is dropped.
 - Fix the time-slice and earliest-timestamp op-store reads, which kitsune2 issues for every sector on each 15-minute DHT update and when a space is created, scanning every action in the DHT. They now express the arc as location ranges and read them through a new `ChainOp(storage_center_loc)` index, so an idle conductor no longer keeps a core busy after each update and cell startup no longer stalls as the store grows. Existing databases gain the index on the next conductor start. \#5726
 - Fix revoking or updating a capability grant also invalidating other grants with identical content, including a grant created after the revoked one. Revoking or updating now affects only the grant it names, so other grants with the same content stay valid and must be revoked or updated separately.
-- Fix capability grants being looked up in the public entry table before the author's private entries. Cap grants are always private and are now read only from the chain author's private entries, at every place the conductor resolves them.
+- Fix capability grants being looked up in the public entry table before the author’s private entries. Cap grants are always private and are now read only from the chain author’s private entries, at every place the conductor resolves them.
 - Fix a failed `create_clone_cell` call leaving the clone cell in the conductor state without genesis, which made every later conductor startup fail with `CellWithoutGenesis`. Genesis now runs before the clone cell is added to the app, as it does when an app is installed, and clone cell creation runs one call at a time.
 - Fix warrants that failed validation being returned in local queries through `get_agent_activity`, `must_get_agent_activity`.
-- Fix publishing agent info for one space overwriting the connection preflight's infos for all other spaces. \#5962
-- Add an optional `init_properties` field to `CreateCloneCellPayload` so bytes passed when creating a clone cell are readable by the clone's `init` callback through `get_init_properties`, the same way `InstallApp` already supports it for provisioned cells.
-- Fix uninstalling an app, or deleting a clone cell, leaving the DNA's peer metadata database on disk and its DNA definition, entry definitions and WASM code in `wasm.db`. When the last cell of a DNA is removed those are now deleted too; WASM code and entry definitions still used by another installed DNA are kept.
+- Fix publishing agent info for one space overwriting the connection preflight’s infos for all other spaces. \#5962
+- Add an optional `init_properties` field to `CreateCloneCellPayload` so bytes passed when creating a clone cell are readable by the clone’s `init` callback through `get_init_properties`, the same way `InstallApp` already supports it for provisioned cells.
+- Fix uninstalling an app, or deleting a clone cell, leaving the DNA’s peer metadata database on disk and its DNA definition, entry definitions and WASM code in `wasm.db`. When the last cell of a DNA is removed those are now deleted too; WASM code and entry definitions still used by another installed DNA are kept.
 - Bump kitsune2 to v0.5.2
 
 ## 0.7.1
