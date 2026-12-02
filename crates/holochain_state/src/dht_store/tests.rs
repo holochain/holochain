@@ -3110,3 +3110,210 @@ mod publish_query {
         assert_eq!(ops_to_publish(&dht_store, &agent).await.len(), 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn take_live_scheduled_functions_claims_a_row_committed_during_the_take() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let author = agent(3);
+    let now = Timestamp::from_micros(200);
+    let maybe_schedule = crate::schedule::serialize_maybe_schedule(&None).unwrap();
+
+    // A source-chain flush is in flight: it has written and stamped its
+    // ephemeral row with the flush start, but has not committed yet.
+    let mut flush = store.db.begin().await.unwrap();
+    flush
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &maybe_schedule,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+    // A scheduler pass starts while the flush holds the write lock. Its claim
+    // must wait for the commit and then return the row.
+    let take = store.take_live_scheduled_functions(&author, now);
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        flush.commit().await.unwrap();
+    };
+    let (rows, ()) = tokio::join!(take, commit);
+    let rows = rows.unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, ScheduledFn::new("z".into(), "f".into()));
+    assert_eq!(rows[0].1, None);
+    assert!(rows[0].2);
+    assert!(!store
+        .as_read()
+        .is_function_scheduled(&author, &ScheduledFn::new("z".into(), "f".into()))
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn unschedule_persisted_function_preserves_a_replacement() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let author = agent(4);
+    let scheduled_fn = ScheduledFn::new("z".into(), "f".into());
+    let persisted_blob = crate::schedule::serialize_maybe_schedule(&Some(Schedule::Persisted(
+        "* * * * * * *".into(),
+    )))
+    .unwrap();
+    let ephemeral_blob = crate::schedule::serialize_maybe_schedule(&None).unwrap();
+
+    // The persisted row the scheduler took before invoking the function.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+    // While the function was running, a `schedule("f")` call replaced it with
+    // an ephemeral row at the same key.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &ephemeral_blob,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+    // The function returned no next schedule. Only the persisted row may be
+    // removed, so the replacement survives.
+    let deleted = store
+        .unschedule_persisted_function(&author, &scheduled_fn)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 0);
+    assert!(store
+        .as_read()
+        .is_function_scheduled(&author, &scheduled_fn)
+        .await
+        .unwrap());
+
+    // With no replacement, the persisted row is removed.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    let deleted = store
+        .unschedule_persisted_function(&author, &scheduled_fn)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(!store
+        .as_read()
+        .is_function_scheduled(&author, &scheduled_fn)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn upsert_persisted_function_preserves_a_replacement() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let author = agent(5);
+    let scheduled_fn = ScheduledFn::new("z".into(), "f".into());
+    let now = Timestamp::from_micros(200);
+    let next_schedule = Some(Schedule::Persisted("* * * * * * *".into()));
+    let persisted_blob = crate::schedule::serialize_maybe_schedule(&next_schedule).unwrap();
+    let ephemeral_blob = crate::schedule::serialize_maybe_schedule(&None).unwrap();
+
+    // The persisted row the scheduler took before invoking the function.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+
+    // While the function was running, a `schedule("f")` call replaced it with
+    // an ephemeral row at the same key.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &ephemeral_blob,
+            start_at: Timestamp::from_micros(100),
+            end_at: Timestamp::max(),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+
+    // The function returned a next schedule. The newer request wins, so the
+    // returned schedule is not written over it.
+    let written = store
+        .upsert_persisted_scheduled_function(&author, &scheduled_fn, &next_schedule, now)
+        .await
+        .unwrap();
+    assert_eq!(written, 0);
+
+    let live = store.live_scheduled_functions(&author, now).await.unwrap();
+    assert_eq!(live, vec![(scheduled_fn.clone(), None, true)]);
+
+    // With no replacement, the returned schedule is written to the persisted
+    // row as before.
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &author,
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: &persisted_blob,
+            start_at: Timestamp::from_micros(50),
+            end_at: Timestamp::from_micros(150),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    let written = store
+        .upsert_persisted_scheduled_function(&author, &scheduled_fn, &next_schedule, now)
+        .await
+        .unwrap();
+    assert_eq!(written, 1);
+
+    // The cron schedule fires at the next second; 2 s later the rewritten row
+    // is live with the returned schedule.
+    let live = store
+        .live_scheduled_functions(&author, Timestamp::from_micros(2_000_200))
+        .await
+        .unwrap();
+    assert_eq!(live, vec![(scheduled_fn, next_schedule, false)]);
+}
