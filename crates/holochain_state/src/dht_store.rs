@@ -200,6 +200,10 @@ impl DhtStore<DbWrite<Dht>> {
 
     /// Delete all live ephemeral scheduled-function rows for `author` at or
     /// before `now`. Returns the number of rows deleted.
+    ///
+    /// This is a bulk cleanup helper: the rows are deleted without being
+    /// returned, so it must not be used to claim work for dispatch. Use
+    /// [`Self::take_live_scheduled_functions`] for that.
     pub async fn delete_live_ephemeral_scheduled_functions(
         &self,
         author: &AgentPubKey,
@@ -327,6 +331,39 @@ impl DhtStore<DbWrite<Dht>> {
         maybe_schedule: &Option<Schedule>,
         now: Timestamp,
     ) -> DhtStoreResult<u64> {
+        self.upsert_scheduled_function_inner(author, scheduled_fn, maybe_schedule, now, false)
+            .await
+    }
+
+    /// Update the stored row for `scheduled_fn` owned by `author` only if the
+    /// row is still persisted (non-ephemeral).
+    ///
+    /// A `schedule()` call made while the persisted invocation was running
+    /// replaces the row with an ephemeral one. That newer request takes
+    /// precedence, so this method leaves it in place and returns 0. The request
+    /// runs once and returns its own next schedule when it does.
+    ///
+    /// Otherwise behaves like [`Self::upsert_scheduled_function`]. Returns the
+    /// number of rows written.
+    pub async fn upsert_persisted_scheduled_function(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+        maybe_schedule: &Option<Schedule>,
+        now: Timestamp,
+    ) -> DhtStoreResult<u64> {
+        self.upsert_scheduled_function_inner(author, scheduled_fn, maybe_schedule, now, true)
+            .await
+    }
+
+    async fn upsert_scheduled_function_inner(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+        maybe_schedule: &Option<Schedule>,
+        now: Timestamp,
+        persisted_only: bool,
+    ) -> DhtStoreResult<u64> {
         let zome_name = scheduled_fn.zome_name().0.as_ref();
         let fn_name = scheduled_fn.fn_name().0.as_str();
 
@@ -335,14 +372,19 @@ impl DhtStore<DbWrite<Dht>> {
         match crate::schedule::compute_schedule_params(maybe_schedule, now)? {
             None => {
                 // No further cron dates: remove the row.
-                Ok(self
-                    .db
-                    .delete_scheduled_function(author, zome_name, fn_name)
-                    .await?)
+                let deleted = if persisted_only {
+                    self.db
+                        .delete_persisted_scheduled_function(author, zome_name, fn_name)
+                        .await?
+                } else {
+                    self.db
+                        .delete_scheduled_function(author, zome_name, fn_name)
+                        .await?
+                };
+                Ok(deleted)
             }
-            Some((start_at, end_at, ephemeral)) => Ok(self
-                .db
-                .upsert_scheduled_function(InsertScheduledFunction {
+            Some((start_at, end_at, ephemeral)) => {
+                let insert = InsertScheduledFunction {
                     author,
                     zome_name,
                     scheduled_fn: fn_name,
@@ -350,8 +392,14 @@ impl DhtStore<DbWrite<Dht>> {
                     start_at,
                     end_at,
                     ephemeral,
-                })
-                .await?),
+                };
+                let written = if persisted_only {
+                    self.db.upsert_persisted_scheduled_function(insert).await?
+                } else {
+                    self.db.upsert_scheduled_function(insert).await?
+                };
+                Ok(written)
+            }
         }
     }
 
@@ -365,6 +413,29 @@ impl DhtStore<DbWrite<Dht>> {
         Ok(self
             .db
             .delete_scheduled_function(
+                author,
+                scheduled_fn.zome_name().0.as_ref(),
+                scheduled_fn.fn_name().0.as_str(),
+            )
+            .await?)
+    }
+
+    /// Delete the persisted scheduled-function row for `scheduled_fn` owned by
+    /// `author`, leaving an ephemeral replacement written at the same key in
+    /// place.
+    ///
+    /// Use this to apply a persisted invocation's "no next schedule" result:
+    /// a `schedule()` call made while the invocation was running replaces the
+    /// row with an ephemeral one, and that newer request must survive. Returns
+    /// the number of rows deleted.
+    pub async fn unschedule_persisted_function(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+    ) -> DhtStoreResult<u64> {
+        Ok(self
+            .db
+            .delete_persisted_scheduled_function(
                 author,
                 scheduled_fn.zome_name().0.as_ref(),
                 scheduled_fn.fn_name().0.as_str(),
@@ -398,6 +469,52 @@ impl DhtStore<DbWrite<Dht>> {
                 ephemeral,
             ));
         }
+        Ok(result)
+    }
+
+    /// Return every scheduled function that is live at `now` and atomically
+    /// remove the live ephemeral ones.
+    ///
+    /// Ephemeral rows are deleted by the same statement that returns them, so
+    /// the caller dispatches exactly the rows that were claimed. A row written
+    /// by a concurrent source-chain flush after this call is not removed; it
+    /// stays for a later pass. Persisted rows are returned but left in place
+    /// for the caller to reschedule or unschedule from the zome-call result.
+    pub async fn take_live_scheduled_functions(
+        &self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> StateQueryResult<Vec<(ScheduledFn, Option<Schedule>, bool)>> {
+        let mut tx = self.db.begin().await?;
+        let ephemeral_rows = tx
+            .take_live_ephemeral_scheduled_functions(author, now)
+            .await?;
+        let persisted_rows = tx
+            .as_mut()
+            .get_live_persisted_scheduled_functions(author, now)
+            .await?;
+
+        let mut result = Vec::with_capacity(ephemeral_rows.len() + persisted_rows.len());
+        for (zome_name, fn_name, maybe_schedule_blob) in ephemeral_rows {
+            let maybe_schedule: Option<Schedule> =
+                holochain_serialized_bytes::decode(&maybe_schedule_blob)?;
+            result.push((
+                ScheduledFn::new(zome_name.into(), fn_name.into()),
+                maybe_schedule,
+                true,
+            ));
+        }
+        for (zome_name, fn_name, maybe_schedule_blob) in persisted_rows {
+            let maybe_schedule: Option<Schedule> =
+                holochain_serialized_bytes::decode(&maybe_schedule_blob)?;
+            result.push((
+                ScheduledFn::new(zome_name.into(), fn_name.into()),
+                maybe_schedule,
+                false,
+            ));
+        }
+
+        tx.commit().await?;
         Ok(result)
     }
 
