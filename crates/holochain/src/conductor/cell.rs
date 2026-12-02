@@ -337,13 +337,14 @@ impl Cell {
                                 error!("error unscheduling function {:?}: {:?}", scheduled_fn, e);
                             }
                         }
-                        // Persisted fn with a new schedule: upsert.
+                        // A dispatched fn with a new schedule: update it, unless
+                        // a newer `schedule()` request replaced the row.
                         Some(Some(next_schedule)) => {
                             let maybe_schedule = Some(next_schedule);
-                            if let Err(e) = self
+                            match self
                                 .space
                                 .dht_store
-                                .upsert_scheduled_function(
+                                .upsert_persisted_scheduled_function(
                                     &author,
                                     &scheduled_fn,
                                     &maybe_schedule,
@@ -351,23 +352,36 @@ impl Cell {
                                 )
                                 .await
                             {
-                                error!(
-                                    "error upserting scheduled function {:?}: {:?}",
-                                    scheduled_fn, e
-                                );
-                                // Upsert failed (e.g. invalid crontab string): remove the
-                                // stale row so it does not trigger an extra dispatch on the
-                                // next scheduler tick.
-                                if let Err(e2) = self
-                                    .space
-                                    .dht_store
-                                    .unschedule_persisted_function(&author, &scheduled_fn)
-                                    .await
-                                {
-                                    error!(
-                                        "error unscheduling function {:?} after failed upsert: {:?}",
-                                        scheduled_fn, e2
+                                Ok(0) => {
+                                    // A `schedule()` request written while the
+                                    // function was running replaced the row.
+                                    // Leave it to run; it returns the next
+                                    // schedule when it does.
+                                    debug!(
+                                        "leaving newer request for scheduled function {:?} in place",
+                                        scheduled_fn
                                     );
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    error!(
+                                        "error upserting scheduled function {:?}: {:?}",
+                                        scheduled_fn, e
+                                    );
+                                    // Upsert failed (e.g. invalid crontab string): remove the
+                                    // stale row so it does not trigger an extra dispatch on the
+                                    // next scheduler tick.
+                                    if let Err(e2) = self
+                                        .space
+                                        .dht_store
+                                        .unschedule_persisted_function(&author, &scheduled_fn)
+                                        .await
+                                    {
+                                        error!(
+                                            "error unscheduling function {:?} after failed upsert: {:?}",
+                                            scheduled_fn, e2
+                                        );
+                                    }
                                 }
                             }
                         }

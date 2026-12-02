@@ -64,6 +64,16 @@ impl DbWrite<Dht> {
         scheduled_function::upsert_scheduled_function(self.pool(), f).await
     }
 
+    /// Upsert a scheduled-function row only when the existing row is persisted
+    /// (non-ephemeral). An ephemeral replacement written at the same key is
+    /// preserved. Returns the number of rows written.
+    pub async fn upsert_persisted_scheduled_function(
+        &self,
+        f: InsertScheduledFunction<'_>,
+    ) -> sqlx::Result<u64> {
+        scheduled_function::upsert_persisted_scheduled_function(self.pool(), f).await
+    }
+
     /// Delete and return the live ephemeral scheduled-function rows for
     /// `author` at `now`.
     pub async fn take_live_ephemeral_scheduled_functions(

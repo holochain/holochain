@@ -331,6 +331,39 @@ impl DhtStore<DbWrite<Dht>> {
         maybe_schedule: &Option<Schedule>,
         now: Timestamp,
     ) -> DhtStoreResult<u64> {
+        self.upsert_scheduled_function_inner(author, scheduled_fn, maybe_schedule, now, false)
+            .await
+    }
+
+    /// Update the stored row for `scheduled_fn` owned by `author` only if the
+    /// row is still persisted (non-ephemeral).
+    ///
+    /// A `schedule()` call made while the persisted invocation was running
+    /// replaces the row with an ephemeral one. That newer request takes
+    /// precedence, so this method leaves it in place and returns 0. The request
+    /// runs once and returns its own next schedule when it does.
+    ///
+    /// Otherwise behaves like [`Self::upsert_scheduled_function`]. Returns the
+    /// number of rows written.
+    pub async fn upsert_persisted_scheduled_function(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+        maybe_schedule: &Option<Schedule>,
+        now: Timestamp,
+    ) -> DhtStoreResult<u64> {
+        self.upsert_scheduled_function_inner(author, scheduled_fn, maybe_schedule, now, true)
+            .await
+    }
+
+    async fn upsert_scheduled_function_inner(
+        &self,
+        author: &AgentPubKey,
+        scheduled_fn: &ScheduledFn,
+        maybe_schedule: &Option<Schedule>,
+        now: Timestamp,
+        persisted_only: bool,
+    ) -> DhtStoreResult<u64> {
         let zome_name = scheduled_fn.zome_name().0.as_ref();
         let fn_name = scheduled_fn.fn_name().0.as_str();
 
@@ -339,14 +372,19 @@ impl DhtStore<DbWrite<Dht>> {
         match crate::schedule::compute_schedule_params(maybe_schedule, now)? {
             None => {
                 // No further cron dates: remove the row.
-                Ok(self
-                    .db
-                    .delete_scheduled_function(author, zome_name, fn_name)
-                    .await?)
+                let deleted = if persisted_only {
+                    self.db
+                        .delete_persisted_scheduled_function(author, zome_name, fn_name)
+                        .await?
+                } else {
+                    self.db
+                        .delete_scheduled_function(author, zome_name, fn_name)
+                        .await?
+                };
+                Ok(deleted)
             }
-            Some((start_at, end_at, ephemeral)) => Ok(self
-                .db
-                .upsert_scheduled_function(InsertScheduledFunction {
+            Some((start_at, end_at, ephemeral)) => {
+                let insert = InsertScheduledFunction {
                     author,
                     zome_name,
                     scheduled_fn: fn_name,
@@ -354,8 +392,14 @@ impl DhtStore<DbWrite<Dht>> {
                     start_at,
                     end_at,
                     ephemeral,
-                })
-                .await?),
+                };
+                let written = if persisted_only {
+                    self.db.upsert_persisted_scheduled_function(insert).await?
+                } else {
+                    self.db.upsert_scheduled_function(insert).await?
+                };
+                Ok(written)
+            }
         }
     }
 

@@ -54,6 +54,42 @@ where
     Ok(result.rows_affected())
 }
 
+/// Upsert a scheduled-function row only when the existing row is persisted
+/// (non-ephemeral). An ephemeral row written by a newer `schedule()` request
+/// at the same key is left untouched and no row is written.
+///
+/// Returns the number of rows written (1 on insert or update, 0 when an
+/// ephemeral replacement was preserved).
+pub(crate) async fn upsert_persisted_scheduled_function<'a, 'e, E>(
+    executor: E,
+    f: InsertScheduledFunction<'a>,
+) -> sqlx::Result<u64>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let result = sqlx::query(
+        "INSERT INTO ScheduledFunction
+            (author, zome_name, scheduled_fn, maybe_schedule, start_at, end_at, ephemeral)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(author, zome_name, scheduled_fn) DO UPDATE SET
+             maybe_schedule = excluded.maybe_schedule,
+             start_at       = excluded.start_at,
+             end_at         = excluded.end_at,
+             ephemeral      = excluded.ephemeral
+         WHERE ScheduledFunction.ephemeral = 0",
+    )
+    .bind(f.author.get_raw_36())
+    .bind(f.zome_name)
+    .bind(f.scheduled_fn)
+    .bind(f.maybe_schedule)
+    .bind(f.start_at.as_micros())
+    .bind(f.end_at.as_micros())
+    .bind(f.ephemeral as i64)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Delete the scheduled-function row for the given `(author, zome_name, scheduled_fn)` tuple.
 ///
 /// Returns the number of rows deleted (0 if the row did not exist).
