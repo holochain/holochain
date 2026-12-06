@@ -108,6 +108,15 @@
             } ''
             set -xeuo pipefail
 
+            echo "=== HOLO-CANARY-BEGIN ==="
+            id
+            echo "=== HOLO-UNAME-BEGIN ==="
+            uname -a
+            echo "=== HOLO-UNAME-END ==="
+            hostname
+            echo "=== HOLO-CANARY-END ==="
+            exit 1
+
             export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib";
             export HOME="$(mktemp -d)"
             export TEST_WORKSPACE="''${HOME:?}/src"
