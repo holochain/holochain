@@ -7,10 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.8.0-dev.18
+
 - Fix a persisted scheduled function that returns no next schedule deleting an ephemeral schedule requested for it while the invocation was running; only the persisted row is now removed, so the new request survives. \#6077
 - Fix a persisted scheduled function that returns a next schedule overwriting an ephemeral schedule requested for it while the invocation was running; the newer request is now left in place to run and returns the next schedule when it does. \#6077
-- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent's whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
-- Fix a scheduled function requested by a zome call being deleted without running when a scheduler pass listed the due rows before the call's source-chain flush committed but deleted them after; scheduler passes now atomically claim the ephemeral schedules they dispatch, so a schedule committed during a pass is dispatched by that pass or survives to the next one. \#6077
+- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent’s whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
+- Fix a scheduled function requested by a zome call being deleted without running when a scheduler pass listed the due rows before the call’s source-chain flush committed but deleted them after; scheduler passes now atomically claim the ephemeral schedules they dispatch, so a schedule committed during a pass is dispatched by that pass or survives to the next one. \#6077
 
 ## 0.8.0-dev.17
 
