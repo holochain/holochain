@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fix the scheduler running three database statements for every running cell on each 100 ms tick when nothing is scheduled, which cost an idle conductor about 0.5 to 1 % of a core per cell; a cell whose DNA holds no scheduled function now skips the tick without a query. \#6093
+
 ## 0.8.0-dev.18
 
 - Fix a persisted scheduled function that returns no next schedule deleting an ephemeral schedule requested for it while the invocation was running; only the persisted row is now removed, so the new request survives. \#6077

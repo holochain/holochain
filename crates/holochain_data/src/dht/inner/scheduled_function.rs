@@ -316,6 +316,19 @@ where
         .collect())
 }
 
+/// Return `true` if the store holds any scheduled-function row.
+///
+/// Counts every row, for any author, whether or not it is live.
+pub(crate) async fn any_scheduled_functions<'e, E>(executor: E) -> sqlx::Result<bool>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let row: (i64,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM ScheduledFunction)")
+        .fetch_one(executor)
+        .await?;
+    Ok(row.0 != 0)
+}
+
 /// Delete every ephemeral scheduled-function row in the store, regardless of
 /// author or liveness. Returns the number of rows deleted.
 ///
@@ -673,5 +686,32 @@ mod tests {
             persisted,
             vec![("z".to_string(), "persisted".to_string(), payload.to_vec())]
         );
+    }
+
+    #[tokio::test]
+    async fn any_scheduled_functions_sees_every_kind_of_row() {
+        for ephemeral in [true, false] {
+            let db = test_open_db(dht_id()).await.unwrap();
+            assert!(!db.as_ref().any_scheduled_functions().await.unwrap());
+
+            // A row that is not live yet still counts.
+            db.upsert_scheduled_function(InsertScheduledFunction {
+                author: &agent(1),
+                zome_name: "z",
+                scheduled_fn: "f",
+                maybe_schedule: b"x",
+                start_at: Timestamp::from_micros(1_000),
+                end_at: Timestamp::from_micros(2_000),
+                ephemeral,
+            })
+            .await
+            .unwrap();
+            assert!(db.as_ref().any_scheduled_functions().await.unwrap());
+
+            db.delete_scheduled_function(&agent(1), "z", "f")
+                .await
+                .unwrap();
+            assert!(!db.as_ref().any_scheduled_functions().await.unwrap());
+        }
     }
 }
