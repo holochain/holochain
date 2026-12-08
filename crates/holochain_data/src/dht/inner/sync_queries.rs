@@ -53,15 +53,52 @@ use holo_hash::AnyLinkableHash;
 use holo_hash::{AgentPubKey, DhtOpHash};
 use sqlx::{Executor, QueryBuilder, Sqlite, SqliteConnection};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-/// The most op hashes a by-hash read binds into one `IN (...)` list.
+/// The most times a by-hash read binds each hash in one statement.
 ///
-/// SQLite caps the bound parameters of a statement at 32,766, and a peer
-/// chooses how many op ids it offers or requests in one message. The by-hash
-/// reads therefore run one statement per chunk of this many hashes.
-/// [`check_op_hashes_present`] binds each hash 3 times, so 500 hashes stay
-/// far below the cap. Larger chunks measured no faster.
-const HASHES_PER_STATEMENT: usize = 500;
+/// [`check_op_hashes_present`] binds each hash once for each of the 3 tables
+/// it reads. The other by-hash reads bind each hash once.
+const BINDS_PER_HASH: usize = 3;
+
+/// The bound-parameter cap to assume when the SQLite build does not report
+/// one: the default of SQLite builds older than 3.32.
+const FALLBACK_BOUND_PARAMETER_CAP: usize = 999;
+
+/// The most parameters one statement binds, as compiled into this SQLite
+/// build (`SQLITE_MAX_VARIABLE_NUMBER`), or `None` if the build does not
+/// report it.
+///
+/// The bundled build defaults to 32,766, and a build can set another value.
+async fn read_bound_parameter_cap(conn: &mut SqliteConnection) -> sqlx::Result<Option<usize>> {
+    let options: Vec<String> = sqlx::query_scalar("PRAGMA compile_options")
+        .fetch_all(conn)
+        .await?;
+    Ok(options
+        .iter()
+        .find_map(|option| option.strip_prefix("MAX_VARIABLE_NUMBER="))
+        .and_then(|cap| cap.parse().ok()))
+}
+
+/// The most op hashes a by-hash read binds into one statement.
+///
+/// A peer chooses how many op ids it offers or requests in one message, so
+/// the by-hash reads run one statement per chunk of this many hashes. The
+/// chunk is sized from the SQLite build's own bound-parameter cap, which is
+/// the same for every connection and is therefore read once per process.
+async fn hashes_per_statement(conn: &mut SqliteConnection) -> sqlx::Result<usize> {
+    static BOUND_PARAMETER_CAP: OnceLock<usize> = OnceLock::new();
+    let cap = match BOUND_PARAMETER_CAP.get() {
+        Some(cap) => *cap,
+        None => {
+            let cap = read_bound_parameter_cap(conn)
+                .await?
+                .unwrap_or(FALLBACK_BOUND_PARAMETER_CAP);
+            *BOUND_PARAMETER_CAP.get_or_init(|| cap)
+        }
+    };
+    Ok((cap / BINDS_PER_HASH).max(1))
+}
 
 /// De-duplicate `hashes`, keeping first-seen order.
 ///
@@ -285,14 +322,15 @@ where
 /// that re-delivery and they would never integrate.
 ///
 /// `hashes` may be any length: the check runs one statement per
-/// [`HASHES_PER_STATEMENT`] hashes. Each statement sees its own snapshot, and
+/// [`hashes_per_statement`] hashes. Each statement sees its own snapshot, and
 /// each hash is checked in exactly one of them.
 pub(crate) async fn check_op_hashes_present(
     executor: &mut SqliteConnection,
     hashes: &[Vec<u8>],
 ) -> sqlx::Result<Vec<K2OpPresentRow>> {
     let mut present = Vec::new();
-    for chunk in unique_hashes(hashes).chunks(HASHES_PER_STATEMENT) {
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(hashes).chunks(chunk_len) {
         // sqlx doesn't expand `IN (...)` for blob slices directly, so build the
         // UNION across the limbo + locally-validated chain-op tables and the
         // shared warrant content table, binding each hash list in turn.
@@ -341,13 +379,14 @@ pub(crate) async fn check_op_hashes_present(
 /// hash — see the module-level doc for why it must never be served.
 ///
 /// `op_hashes` may be any length: the read runs one statement per
-/// [`HASHES_PER_STATEMENT`] hashes.
+/// [`hashes_per_statement`] hashes.
 pub(crate) async fn get_chain_ops_for_wire(
     executor: &mut SqliteConnection,
     op_hashes: &[Vec<u8>],
 ) -> sqlx::Result<Vec<K2ChainOpForWireRow>> {
     let mut rows = Vec::new();
-    for chunk in unique_hashes(op_hashes).chunks(HASHES_PER_STATEMENT) {
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(op_hashes).chunks(chunk_len) {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT
                 ChainOp.hash AS op_hash,
@@ -391,13 +430,14 @@ pub(crate) async fn get_chain_ops_for_wire(
 /// signed content independently; the sender's validation status is not sent.
 ///
 /// `op_hashes` may be any length: the read runs one statement per
-/// [`HASHES_PER_STATEMENT`] hashes.
+/// [`hashes_per_statement`] hashes.
 pub(crate) async fn get_warrants_for_wire(
     executor: &mut SqliteConnection,
     op_hashes: &[Vec<u8>],
 ) -> sqlx::Result<Vec<K2WarrantForWireRow>> {
     let mut rows = Vec::new();
-    for chunk in unique_hashes(op_hashes).chunks(HASHES_PER_STATEMENT) {
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(op_hashes).chunks(chunk_len) {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT Warrant.hash, Warrant.author, Warrant.timestamp,
                     Warrant.warrantee, Warrant.proof, Warrant.signature
@@ -1444,9 +1484,32 @@ mod tests {
             .collect()
     }
 
-    /// SQLite's bound-parameter cap in the bundled build. An offer of this
-    /// many op ids went over the cap 3 times before the reads ran in chunks.
-    const SQLITE_BOUND_PARAMETER_CAP: u32 = 32_766;
+    /// One more hash than a single statement binds in this SQLite build,
+    /// all absent from every table.
+    async fn more_absent_hashes_than_one_statement_binds(db: &DbWrite<Dht>) -> Vec<Vec<u8>> {
+        let mut conn = db.pool().acquire().await.unwrap();
+        let cap = read_bound_parameter_cap(&mut conn)
+            .await
+            .unwrap()
+            .expect("the SQLite build reports its bound-parameter cap");
+        absent_hashes(u32::try_from(cap).unwrap() + 1)
+    }
+
+    #[tokio::test]
+    async fn bound_parameter_cap_is_read_from_the_sqlite_build() {
+        let db = test_open_db(dht_id()).await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+
+        let cap = read_bound_parameter_cap(&mut conn).await.unwrap();
+
+        // The chunk size must come from the build, not from the fallback.
+        let cap = cap.expect("the SQLite build reports its bound-parameter cap");
+        assert!(cap >= BINDS_PER_HASH, "cap {cap} leaves no room for a hash");
+        assert_eq!(
+            hashes_per_statement(&mut conn).await.unwrap(),
+            cap / BINDS_PER_HASH
+        );
+    }
 
     #[tokio::test]
     async fn presence_check_takes_more_hashes_than_one_statement_binds() {
@@ -1457,7 +1520,7 @@ mod tests {
 
         // Put one held op in the first chunk, one in a middle chunk and one in
         // the last, partly filled chunk.
-        let mut asked = absent_hashes(SQLITE_BOUND_PARAMETER_CAP + 1);
+        let mut asked = more_absent_hashes_than_one_statement_binds(&db).await;
         asked.insert(7, integrated.clone());
         asked.insert(asked.len() / 2, limbo.clone());
         asked.push(warrant.clone());
@@ -1485,7 +1548,7 @@ mod tests {
         let private = seed_op(db.pool(), 2, STORE_ENTRY, 1, 1000).await;
         let warrant = seed_warrant_op(db.pool(), 3, 1000, DumpOpState::Integrated).await;
 
-        let mut asked = absent_hashes(SQLITE_BOUND_PARAMETER_CAP + 1);
+        let mut asked = more_absent_hashes_than_one_statement_binds(&db).await;
         asked.insert(7, public.clone());
         asked.insert(asked.len() / 2, private);
         asked.push(warrant.clone());
