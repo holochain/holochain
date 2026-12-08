@@ -51,8 +51,63 @@ use crate::models::dht::{
 #[cfg(any(test, feature = "inspection"))]
 use holo_hash::AnyLinkableHash;
 use holo_hash::{AgentPubKey, DhtOpHash};
-use sqlx::{Executor, QueryBuilder, Sqlite};
-use std::collections::HashMap;
+use sqlx::{Executor, QueryBuilder, Sqlite, SqliteConnection};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// The most times a by-hash read binds each hash in one statement.
+///
+/// [`check_op_hashes_present`] binds each hash once for each of the 3 tables
+/// it reads. The other by-hash reads bind each hash once.
+const BINDS_PER_HASH: usize = 3;
+
+/// The bound-parameter cap to assume when the SQLite build does not report
+/// one: the default of SQLite builds older than 3.32.
+const FALLBACK_BOUND_PARAMETER_CAP: usize = 999;
+
+/// The most parameters one statement binds, as compiled into this SQLite
+/// build (`SQLITE_MAX_VARIABLE_NUMBER`), or `None` if the build does not
+/// report it.
+///
+/// The bundled build defaults to 32,766, and a build can set another value.
+async fn read_bound_parameter_cap(conn: &mut SqliteConnection) -> sqlx::Result<Option<usize>> {
+    let options: Vec<String> = sqlx::query_scalar("PRAGMA compile_options")
+        .fetch_all(conn)
+        .await?;
+    Ok(options
+        .iter()
+        .find_map(|option| option.strip_prefix("MAX_VARIABLE_NUMBER="))
+        .and_then(|cap| cap.parse().ok()))
+}
+
+/// The most op hashes a by-hash read binds into one statement.
+///
+/// A peer chooses how many op ids it offers or requests in one message, so
+/// the by-hash reads run one statement per chunk of this many hashes. The
+/// chunk is sized from the SQLite build's own bound-parameter cap, which is
+/// the same for every connection and is therefore read once per process.
+async fn hashes_per_statement(conn: &mut SqliteConnection) -> sqlx::Result<usize> {
+    static BOUND_PARAMETER_CAP: OnceLock<usize> = OnceLock::new();
+    let cap = match BOUND_PARAMETER_CAP.get() {
+        Some(cap) => *cap,
+        None => {
+            let cap = read_bound_parameter_cap(conn)
+                .await?
+                .unwrap_or(FALLBACK_BOUND_PARAMETER_CAP);
+            *BOUND_PARAMETER_CAP.get_or_init(|| cap)
+        }
+    };
+    Ok((cap / BINDS_PER_HASH).max(1))
+}
+
+/// De-duplicate `hashes`, keeping first-seen order.
+///
+/// An `IN (...)` list ignores repeats, but a repeat that lands in a second
+/// chunk would return its row a second time.
+fn unique_hashes(hashes: &[Vec<u8>]) -> Vec<&Vec<u8>> {
+    let mut seen = HashSet::with_capacity(hashes.len());
+    hashes.iter().filter(|h| seen.insert(*h)).collect()
+}
 
 /// Inclusive `[storage_start_loc, storage_end_loc]` arc bounds.
 #[derive(Debug, Clone, Copy)]
@@ -265,136 +320,146 @@ where
 /// never entered the validation pipeline, and the only way they reach it is
 /// to be re-delivered by gossip. Reporting them as present would suppress
 /// that re-delivery and they would never integrate.
-pub(crate) async fn check_op_hashes_present<'e, E>(
-    executor: E,
+///
+/// `hashes` may be any length: the check runs one statement per
+/// [`hashes_per_statement`] hashes. Each statement sees its own snapshot, and
+/// each hash is checked in exactly one of them.
+pub(crate) async fn check_op_hashes_present(
+    executor: &mut SqliteConnection,
     hashes: &[Vec<u8>],
-) -> sqlx::Result<Vec<K2OpPresentRow>>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    if hashes.is_empty() {
-        return Ok(Vec::new());
-    }
+) -> sqlx::Result<Vec<K2OpPresentRow>> {
+    let mut present = Vec::new();
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(hashes).chunks(chunk_len) {
+        // sqlx doesn't expand `IN (...)` for blob slices directly, so build the
+        // UNION across the limbo + locally-validated chain-op tables and the
+        // shared warrant content table, binding each hash list in turn.
+        let mut qb: QueryBuilder<Sqlite> =
+            QueryBuilder::new("SELECT hash, basis_hash FROM LimboChainOp WHERE hash IN (");
+        {
+            let mut sep = qb.separated(", ");
+            for h in chunk {
+                sep.push_bind(h);
+            }
+        }
+        qb.push(
+            ") UNION
+             SELECT hash, basis_hash FROM ChainOp WHERE locally_validated = 1 AND hash IN (",
+        );
+        {
+            let mut sep = qb.separated(", ");
+            for h in chunk {
+                sep.push_bind(h);
+            }
+        }
+        qb.push(
+            ") UNION
+             SELECT hash, warrantee AS basis_hash FROM Warrant WHERE hash IN (",
+        );
+        {
+            let mut sep = qb.separated(", ");
+            for h in chunk {
+                sep.push_bind(h);
+            }
+        }
+        qb.push(")");
 
-    // sqlx doesn't expand `IN (...)` for blob slices directly, so build the
-    // UNION across the limbo + locally-validated chain-op tables and the
-    // shared warrant content table, binding each hash list in turn.
-    let mut qb: QueryBuilder<Sqlite> =
-        QueryBuilder::new("SELECT hash, basis_hash FROM LimboChainOp WHERE hash IN (");
-    {
-        let mut sep = qb.separated(", ");
-        for h in hashes {
-            sep.push_bind(h);
-        }
+        present.extend(
+            qb.build_query_as::<K2OpPresentRow>()
+                .fetch_all(&mut *executor)
+                .await?,
+        );
     }
-    qb.push(
-        ") UNION
-         SELECT hash, basis_hash FROM ChainOp WHERE locally_validated = 1 AND hash IN (",
-    );
-    {
-        let mut sep = qb.separated(", ");
-        for h in hashes {
-            sep.push_bind(h);
-        }
-    }
-    qb.push(
-        ") UNION
-         SELECT hash, warrantee AS basis_hash FROM Warrant WHERE hash IN (",
-    );
-    {
-        let mut sep = qb.separated(", ");
-        for h in hashes {
-            sep.push_bind(h);
-        }
-    }
-    qb.push(")");
-
-    qb.build_query_as::<K2OpPresentRow>()
-        .fetch_all(executor)
-        .await
+    Ok(present)
 }
 
 /// Fetch full chain-op rows (joined with `Action` and optional `Entry`) for
 /// the given op hashes, filtered to `locally_validated = 1`. A `CreateEntry`
 /// op carrying a private entry is excluded even if directly requested by
 /// hash — see the module-level doc for why it must never be served.
-pub(crate) async fn get_chain_ops_for_wire<'e, E>(
-    executor: E,
+///
+/// `op_hashes` may be any length: the read runs one statement per
+/// [`hashes_per_statement`] hashes.
+pub(crate) async fn get_chain_ops_for_wire(
+    executor: &mut SqliteConnection,
     op_hashes: &[Vec<u8>],
-) -> sqlx::Result<Vec<K2ChainOpForWireRow>>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    if op_hashes.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-        "SELECT
-            ChainOp.hash AS op_hash,
-            ChainOp.basis_hash AS basis_hash,
-            ChainOp.op_type AS op_type,
-            Action.hash AS action_hash,
-            Action.author AS author,
-            Action.timestamp AS timestamp,
-            Action.seq AS seq,
-            Action.prev_hash AS prev_hash,
-            Action.action_data AS action_data,
-            Action.signature AS signature,
-            Entry.blob AS entry_blob
-         FROM ChainOp
-         JOIN Action ON ChainOp.action_hash = Action.hash
-         LEFT JOIN Entry ON Action.entry_hash = Entry.hash
-         WHERE ChainOp.locally_validated = 1
-           AND (ChainOp.op_type != 2 OR Action.private_entry = 0)
-           AND ChainOp.hash IN (",
-    );
-    {
-        let mut sep = qb.separated(", ");
-        for h in op_hashes {
-            sep.push_bind(h);
+) -> sqlx::Result<Vec<K2ChainOpForWireRow>> {
+    let mut rows = Vec::new();
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(op_hashes).chunks(chunk_len) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT
+                ChainOp.hash AS op_hash,
+                ChainOp.basis_hash AS basis_hash,
+                ChainOp.op_type AS op_type,
+                Action.hash AS action_hash,
+                Action.author AS author,
+                Action.timestamp AS timestamp,
+                Action.seq AS seq,
+                Action.prev_hash AS prev_hash,
+                Action.action_data AS action_data,
+                Action.signature AS signature,
+                Entry.blob AS entry_blob
+             FROM ChainOp
+             JOIN Action ON ChainOp.action_hash = Action.hash
+             LEFT JOIN Entry ON Action.entry_hash = Entry.hash
+             WHERE ChainOp.locally_validated = 1
+               AND (ChainOp.op_type != 2 OR Action.private_entry = 0)
+               AND ChainOp.hash IN (",
+        );
+        {
+            let mut sep = qb.separated(", ");
+            for h in chunk {
+                sep.push_bind(h);
+            }
         }
-    }
-    qb.push(")");
+        qb.push(")");
 
-    qb.build_query_as::<K2ChainOpForWireRow>()
-        .fetch_all(executor)
-        .await
+        rows.extend(
+            qb.build_query_as::<K2ChainOpForWireRow>()
+                .fetch_all(&mut *executor)
+                .await?,
+        );
+    }
+    Ok(rows)
 }
 
 /// Fetch integrated warrant content for transport, including rejected warrants.
 ///
 /// Discovery advertises both validation outcomes. Receivers must validate the
 /// signed content independently; the sender's validation status is not sent.
-pub(crate) async fn get_warrants_for_wire<'e, E>(
-    executor: E,
+///
+/// `op_hashes` may be any length: the read runs one statement per
+/// [`hashes_per_statement`] hashes.
+pub(crate) async fn get_warrants_for_wire(
+    executor: &mut SqliteConnection,
     op_hashes: &[Vec<u8>],
-) -> sqlx::Result<Vec<K2WarrantForWireRow>>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    if op_hashes.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-        "SELECT Warrant.hash, Warrant.author, Warrant.timestamp,
-                Warrant.warrantee, Warrant.proof, Warrant.signature
-         FROM Warrant
-         JOIN WarrantOp ON WarrantOp.hash = Warrant.hash
-         WHERE Warrant.hash IN (",
-    );
-    {
-        let mut sep = qb.separated(", ");
-        for h in op_hashes {
-            sep.push_bind(h);
+) -> sqlx::Result<Vec<K2WarrantForWireRow>> {
+    let mut rows = Vec::new();
+    let chunk_len = hashes_per_statement(executor).await?;
+    for chunk in unique_hashes(op_hashes).chunks(chunk_len) {
+        let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT Warrant.hash, Warrant.author, Warrant.timestamp,
+                    Warrant.warrantee, Warrant.proof, Warrant.signature
+             FROM Warrant
+             JOIN WarrantOp ON WarrantOp.hash = Warrant.hash
+             WHERE Warrant.hash IN (",
+        );
+        {
+            let mut sep = qb.separated(", ");
+            for h in chunk {
+                sep.push_bind(h);
+            }
         }
-    }
-    qb.push(")");
+        qb.push(")");
 
-    qb.build_query_as::<K2WarrantForWireRow>()
-        .fetch_all(executor)
-        .await
+        rows.extend(
+            qb.build_query_as::<K2WarrantForWireRow>()
+                .fetch_all(&mut *executor)
+                .await?,
+        );
+    }
+    Ok(rows)
 }
 
 /// Integrated chain-op rows for the integration dump, joined with `Action` and
@@ -1406,6 +1471,113 @@ mod tests {
         let private = seed_op(db.pool(), 2, STORE_ENTRY, 1, 1000).await;
         let record = seed_op(db.pool(), 3, STORE_RECORD, 1, 3000).await;
         (db, public, private, record)
+    }
+
+    /// Hashes that no table holds, each distinct from the seeded op hashes.
+    fn absent_hashes(count: u32) -> Vec<Vec<u8>> {
+        (0..count)
+            .map(|i| {
+                let mut h = vec![0xEEu8; 36];
+                h[..4].copy_from_slice(&i.to_be_bytes());
+                h
+            })
+            .collect()
+    }
+
+    /// One more hash than a single statement binds in this SQLite build,
+    /// all absent from every table.
+    async fn more_absent_hashes_than_one_statement_binds(db: &DbWrite<Dht>) -> Vec<Vec<u8>> {
+        let mut conn = db.pool().acquire().await.unwrap();
+        let cap = read_bound_parameter_cap(&mut conn)
+            .await
+            .unwrap()
+            .expect("the SQLite build reports its bound-parameter cap");
+        absent_hashes(u32::try_from(cap).unwrap() + 1)
+    }
+
+    #[tokio::test]
+    async fn bound_parameter_cap_is_read_from_the_sqlite_build() {
+        let db = test_open_db(dht_id()).await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+
+        let cap = read_bound_parameter_cap(&mut conn).await.unwrap();
+
+        // The chunk size must come from the build, not from the fallback.
+        let cap = cap.expect("the SQLite build reports its bound-parameter cap");
+        assert!(cap >= BINDS_PER_HASH, "cap {cap} leaves no room for a hash");
+        assert_eq!(
+            hashes_per_statement(&mut conn).await.unwrap(),
+            cap / BINDS_PER_HASH
+        );
+    }
+
+    #[tokio::test]
+    async fn presence_check_takes_more_hashes_than_one_statement_binds() {
+        let db = test_open_db(dht_id()).await.unwrap();
+        let integrated = seed_op(db.pool(), 1, STORE_RECORD, 0, 1000).await;
+        let limbo = seed_limbo_chain_op(db.pool(), 2, 1000, false).await;
+        let warrant = seed_warrant_op(db.pool(), 3, 1000, DumpOpState::Integrated).await;
+
+        // Put one held op in the first chunk, one in a middle chunk and one in
+        // the last, partly filled chunk.
+        let mut asked = more_absent_hashes_than_one_statement_binds(&db).await;
+        asked.insert(7, integrated.clone());
+        asked.insert(asked.len() / 2, limbo.clone());
+        asked.push(warrant.clone());
+        // A repeat in a later chunk must not report its op twice.
+        asked.push(integrated.clone());
+
+        let mut held: Vec<Vec<u8>> = db
+            .as_ref()
+            .check_op_hashes_present(&asked)
+            .await
+            .expect("a list longer than one statement binds is checked in chunks")
+            .into_iter()
+            .map(|r| r.hash)
+            .collect();
+        held.sort();
+        let mut expected = vec![integrated, limbo, warrant];
+        expected.sort();
+        assert_eq!(held, expected);
+    }
+
+    #[tokio::test]
+    async fn for_wire_reads_take_more_hashes_than_one_statement_binds() {
+        let db = test_open_db(dht_id()).await.unwrap();
+        let public = seed_op(db.pool(), 1, STORE_ENTRY, 0, 2000).await;
+        let private = seed_op(db.pool(), 2, STORE_ENTRY, 1, 1000).await;
+        let warrant = seed_warrant_op(db.pool(), 3, 1000, DumpOpState::Integrated).await;
+
+        let mut asked = more_absent_hashes_than_one_statement_binds(&db).await;
+        asked.insert(7, public.clone());
+        asked.insert(asked.len() / 2, private);
+        asked.push(warrant.clone());
+        // A repeat in a later chunk must not serve its op twice.
+        asked.push(public.clone());
+
+        let chain_ops: Vec<Vec<u8>> = db
+            .as_ref()
+            .get_chain_ops_for_wire(&asked)
+            .await
+            .expect("a list longer than one statement binds is read in chunks")
+            .into_iter()
+            .map(|r| r.op_hash)
+            .collect();
+        assert_eq!(
+            chain_ops,
+            vec![public],
+            "the private CreateEntry op is withheld in every chunk"
+        );
+
+        let warrants: Vec<Vec<u8>> = db
+            .as_ref()
+            .get_warrants_for_wire(&asked)
+            .await
+            .expect("a list longer than one statement binds is read in chunks")
+            .into_iter()
+            .map(|r| r.hash)
+            .collect();
+        assert_eq!(warrants, vec![warrant]);
     }
 
     #[tokio::test]
