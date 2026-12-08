@@ -301,6 +301,34 @@ async fn filter_out_existing_ops() {
     assert_eq!(non_existent_op_id, some_exists_filtered[0]);
 }
 
+/// A gossip peer chooses how many op ids it offers, so an offer can list more
+/// ids than one SQL statement binds.
+#[tokio::test]
+async fn filter_out_existing_ops_takes_a_large_offer() {
+    let (_store, op_store) = setup_test().await;
+
+    let held_op = test_dht_op(Timestamp::now());
+    op_store
+        .process_incoming_ops(vec![incoming_op(&held_op)])
+        .await
+        .unwrap();
+
+    let offered_new: Vec<OpId> = (0..30_000u32)
+        .map(|i| {
+            let mut id = vec![5u8; 36];
+            id[..4].copy_from_slice(&i.to_be_bytes());
+            OpId::from(Bytes::from(id))
+        })
+        .collect();
+    let mut to_check = offered_new.clone();
+    to_check.push(held_op.to_hash().to_located_k2_op_id(&held_op.dht_basis()));
+
+    let mut filtered = op_store.filter_out_existing_ops(to_check).await.unwrap();
+
+    filtered.sort();
+    assert_eq!(filtered, offered_new);
+}
+
 #[tokio::test]
 async fn filter_out_existing_ops_filters_invalid_op_ids_as_well() {
     let (_, op_store) = setup_test().await;

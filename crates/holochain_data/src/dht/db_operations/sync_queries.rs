@@ -58,30 +58,37 @@ impl DbRead<Dht> {
 
     /// Subset of `op_hashes` we hold in limbo or as locally-validated
     /// integrated ops (cache-only copies excluded), with their basis hashes.
+    ///
+    /// `op_hashes` may be any length; repeats are reported once.
     pub async fn check_op_hashes_present(
         &self,
         op_hashes: &[Vec<u8>],
     ) -> sqlx::Result<Vec<K2OpPresentRow>> {
         let mut conn = self.timed_conn().await?;
-        sync_queries::check_op_hashes_present(&mut *conn, op_hashes).await
+        sync_queries::check_op_hashes_present(&mut conn, op_hashes).await
     }
 
     /// Full chain-op rows (joined with `Action` and optional `Entry`) for
     /// the given op hashes, filtered to `locally_validated = 1`.
+    ///
+    /// `op_hashes` may be any length; repeats are returned once.
     pub async fn get_chain_ops_for_wire(
         &self,
         op_hashes: &[Vec<u8>],
     ) -> sqlx::Result<Vec<K2ChainOpForWireRow>> {
         let mut conn = self.timed_conn().await?;
-        sync_queries::get_chain_ops_for_wire(&mut *conn, op_hashes).await
+        sync_queries::get_chain_ops_for_wire(&mut conn, op_hashes).await
     }
+
     /// Full warrant rows for the given op hashes, including rejected warrants.
+    ///
+    /// `op_hashes` may be any length; repeats are returned once.
     pub async fn get_warrants_for_wire(
         &self,
         op_hashes: &[Vec<u8>],
     ) -> sqlx::Result<Vec<K2WarrantForWireRow>> {
         let mut conn = self.timed_conn().await?;
-        sync_queries::get_warrants_for_wire(&mut *conn, op_hashes).await
+        sync_queries::get_warrants_for_wire(&mut conn, op_hashes).await
     }
 
     /// Earliest authored timestamp across both tables within the arc, or
