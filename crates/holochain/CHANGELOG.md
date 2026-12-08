@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fix the scheduler running three database statements for every running cell on each 100 ms tick when nothing is scheduled, which cost an idle conductor about 0.5 to 1 % of a core per cell; a cell whose DNA holds no scheduled function now skips the tick without a query. \#6093
 - A conductor can give one DNA space its own bootstrap server, relay, and relay credential, including when that cell joins the network to restore its source chain, while other spaces stay on the conductor defaults. App manifest bootstrap and relay URLs still take priority. \#6100
 - A space override's relay credential is used for that space's relay; when it is unset, the space's bootstrap credential is used. \#6100
 

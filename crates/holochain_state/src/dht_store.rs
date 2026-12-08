@@ -15,6 +15,8 @@ use holochain_data::DbWrite;
 use holochain_types::op::{DhtOp, DhtOpHashed};
 use holochain_types::prelude::{Schedule, ScheduledFn, Timestamp};
 use holochain_zome_types::schedule::ScheduleError;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use crate::mutations::{StateMutationError, StateMutationResult};
 use crate::query::StateQueryResult;
@@ -143,12 +145,40 @@ use holochain_zome_types::prelude::{Action, ActionData, OpValidity, SignedAction
 #[derive(Clone, Debug)]
 pub struct DhtStore<Db = DbWrite<Dht>> {
     db: Db,
+    /// Whether the database may hold scheduled-function rows. Shared by every
+    /// clone and read view of this store. See
+    /// [`Self::may_have_scheduled_functions`].
+    scheduled_fn_presence: Arc<AtomicU8>,
 }
+
+/// Scheduled-function presence: the database was not checked yet.
+const SCHEDULED_FN_PRESENCE_UNKNOWN: u8 = 0;
+/// Scheduled-function presence: a check found no rows and the store wrote
+/// none since.
+const SCHEDULED_FN_PRESENCE_NONE: u8 = 1;
+/// Scheduled-function presence: the database may hold rows.
+const SCHEDULED_FN_PRESENCE_POSSIBLE: u8 = 2;
 
 impl<Db> DhtStore<Db> {
     /// Create a new `DhtStore` from a database handle.
+    ///
+    /// Open one store per database and clone it. Two stores made separately
+    /// over one database do not see each other's scheduled-function writes in
+    /// [`Self::may_have_scheduled_functions`].
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            scheduled_fn_presence: Arc::new(AtomicU8::new(SCHEDULED_FN_PRESENCE_UNKNOWN)),
+        }
+    }
+
+    /// Record that the database may hold scheduled-function rows.
+    ///
+    /// Call this before every write that can insert a row, so that
+    /// [`Self::may_have_scheduled_functions`] never hides a row.
+    pub(crate) fn note_scheduled_function_write(&self) {
+        self.scheduled_fn_presence
+            .store(SCHEDULED_FN_PRESENCE_POSSIBLE, Ordering::SeqCst);
     }
 
     /// Access the raw database handle.
@@ -290,6 +320,7 @@ impl DhtStore<DbWrite<Dht>> {
                     }
                 }
                 Ok(Some((start_at, end_at, ephemeral))) => {
+                    self.note_scheduled_function_write();
                     if let Err(e) = self
                         .db
                         .upsert_scheduled_function(InsertScheduledFunction {
@@ -393,6 +424,7 @@ impl DhtStore<DbWrite<Dht>> {
                     end_at,
                     ephemeral,
                 };
+                self.note_scheduled_function_write();
                 let written = if persisted_only {
                     self.db.upsert_persisted_scheduled_function(insert).await?
                 } else {
@@ -1167,7 +1199,43 @@ where
     /// already read-only (`DbRead<Dht>`), since both handle types provide
     /// `AsRef<DbRead<Dht>>`.
     pub fn as_read(&self) -> DhtStoreRead {
-        DhtStore::new(self.db.as_ref().clone())
+        DhtStore {
+            db: self.db.as_ref().clone(),
+            scheduled_fn_presence: self.scheduled_fn_presence.clone(),
+        }
+    }
+
+    /// Returns `false` only if the database holds no scheduled-function row.
+    ///
+    /// The first call checks the database, which covers rows persisted before
+    /// a restart. Later calls answer from memory, because every write of a row
+    /// through this store sets the answer to `true` first. The scheduler calls
+    /// this on every tick, so a DNA that schedules nothing costs no query.
+    ///
+    /// The answer stays `true` after the last row is deleted, until the store
+    /// is opened again.
+    pub async fn may_have_scheduled_functions(&self) -> StateQueryResult<bool> {
+        match self.scheduled_fn_presence.load(Ordering::SeqCst) {
+            SCHEDULED_FN_PRESENCE_NONE => return Ok(false),
+            SCHEDULED_FN_PRESENCE_POSSIBLE => return Ok(true),
+            _ => {}
+        }
+        let checked = if self.db.as_ref().any_scheduled_functions().await? {
+            SCHEDULED_FN_PRESENCE_POSSIBLE
+        } else {
+            SCHEDULED_FN_PRESENCE_NONE
+        };
+        // A write that happened while the check ran wins over the check.
+        let presence = match self.scheduled_fn_presence.compare_exchange(
+            SCHEDULED_FN_PRESENCE_UNKNOWN,
+            checked,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => checked,
+            Err(current) => current,
+        };
+        Ok(presence == SCHEDULED_FN_PRESENCE_POSSIBLE)
     }
 }
 
