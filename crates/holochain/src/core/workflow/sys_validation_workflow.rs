@@ -1194,6 +1194,17 @@ async fn validate_warrant_op(
                         .into());
                     }
 
+                    // A ChainFork warrant must reference two distinct actions. Otherwise a
+                    // single genuine action could be presented twice and pass every other
+                    // check, producing a forged fork warrant.
+                    if a1 == a2 {
+                        return Err(ValidationOutcome::InvalidWarrant(
+                            Box::new(op.warrant().clone()),
+                            "chain fork actions must be distinct".into(),
+                        )
+                        .into());
+                    }
+
                     (signed_action1.clone(), signed_action2.clone())
                 };
 
