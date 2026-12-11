@@ -404,9 +404,7 @@ async fn validate_chain_fork_warrant_rejected_duplicate_action() {
     // Use one genuine action in both positions of the warrant action pair.
     let action = test_case.create_signed_action().await;
 
-    let warrant_op = test_case
-        .create_chain_fork_warrant(&action, &action)
-        .await;
+    let warrant_op = test_case.create_chain_fork_warrant(&action, &action).await;
 
     test_case.insert_action_dependency(&action);
 
