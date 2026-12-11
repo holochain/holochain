@@ -389,6 +389,38 @@ async fn make_invalid_chain_op_warrant_truncates_so_it_validates() {
     );
 }
 
+/// Test that a ChainFork warrant is rejected when the two action references point
+/// at the same action.
+///
+/// A fork requires two distinct actions at the same chain position. Without a
+/// distinctness check, one genuine action presented in both positions satisfies
+/// every other validation check and would be integrated as a valid warrant.
+#[tokio::test(flavor = "multi_thread")]
+async fn validate_chain_fork_warrant_rejected_duplicate_action() {
+    holochain_trace::test_run();
+
+    let mut test_case = ChainForkWarrantTestCase::new().await;
+
+    // Use one genuine action in both positions of the warrant action pair.
+    let action = test_case.create_signed_action().await;
+
+    let warrant_op = test_case.create_chain_fork_warrant(&action, &action).await;
+
+    test_case.insert_action_dependency(&action);
+
+    let outcome = test_case.validate_warrant(warrant_op).await.unwrap();
+
+    match outcome {
+        Outcome::Rejected(reason) => {
+            assert!(
+                reason.contains("chain fork actions must be distinct"),
+                "Expected 'chain fork actions must be distinct' in rejection reason, got: {reason}"
+            );
+        }
+        _ => panic!("Expected Rejected outcome but got: {outcome:?}"),
+    }
+}
+
 /// Test helper for ChainFork warrant validation tests
 struct ChainForkWarrantTestCase {
     keystore: holochain_keystore::MetaLairClient,
