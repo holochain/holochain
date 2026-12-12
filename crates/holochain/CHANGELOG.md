@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with "database is locked" while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
+
 ## 0.7.2
 
 ## 0.7.2-rc.0
