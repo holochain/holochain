@@ -1748,6 +1748,40 @@ mod tests {
         tx.close().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn immediate_tx_can_write_after_another_connection_wrote() {
+        // A file-backed database, so that the transaction and the other
+        // writer run on separate connections to the same database.
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::open_db(dir.path(), Conductor, crate::HolochainDataConfig::default())
+            .await
+            .unwrap();
+        db.set_conductor_tag("initial").await.unwrap();
+
+        let mut tx = db.begin_immediate().await.unwrap();
+        assert_eq!(
+            tx.as_mut().get_conductor_tag().await.unwrap(),
+            Some("initial".to_string())
+        );
+
+        // Another writer arrives between the transaction's read and its write.
+        let other_writer = tokio::spawn({
+            let db = db.clone();
+            async move { db.set_conductor_tag("from-other-writer").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        tx.set_conductor_tag("from-tx").await.unwrap();
+        tx.commit().await.unwrap();
+
+        // The other writer waited for the transaction and then wrote.
+        other_writer.await.unwrap().unwrap();
+        assert_eq!(
+            db.as_ref().get_conductor_tag().await.unwrap(),
+            Some("from-other-writer".to_string())
+        );
+    }
+
     #[tokio::test]
     async fn tx_rollback_discards() {
         let db = test_open_db(Conductor).await.unwrap();

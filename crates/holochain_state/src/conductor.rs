@@ -188,7 +188,14 @@ impl ConductorStore<holochain_data::DbWrite<Conductor>> {
         E: From<StateMutationError>,
     {
         let _guard = self.update_lock.lock().await;
-        let mut tx = self.db.begin().await.map_err(StateMutationError::from)?;
+        // The state is read and then written back, so the transaction takes
+        // the write lock before the read. Other writers to this database,
+        // such as the nonce of every zome call, then wait for it.
+        let mut tx = self
+            .db
+            .begin_immediate()
+            .await
+            .map_err(StateMutationError::from)?;
         let current = load_rows_in_tx(tx.as_mut())
             .await
             .map_err(StateMutationError::from)?
