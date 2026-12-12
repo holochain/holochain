@@ -24,6 +24,7 @@ mod new_lair;
 mod paths;
 mod publish;
 mod regression;
+mod relay_auth;
 mod restore;
 mod schedule;
 mod send_signal;
