@@ -43,6 +43,7 @@ use schemars::Schema;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 mod admin_interface_config;
@@ -318,6 +319,116 @@ pub enum ReportConfig {
     },
 }
 
+/// Custom schemars representation for `Option<Url2>`.
+///
+/// `holochain_util` 0.9.0-dev.10 only provides [`url2_schema`] for a required
+/// `Url2`. This stays in the conductor crate so an optional URL can be
+/// described without a dependency bump.
+///
+/// [`url2_schema`]: holochain_util::jsonschema::url2_schema
+fn optional_url2_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            { "type": "string", "format": "uri" },
+            { "type": "null" }
+        ]
+    })
+}
+
+/// Per-space network configuration overrides, keyed by DNA hash (base64).
+///
+/// These override the default bootstrap_url, relay_url, and auth material
+/// for specific spaces/DNAs.
+#[derive(Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct SpaceNetworkOverride {
+    /// Override the bootstrap server URL for this space.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_url2_schema")]
+    pub bootstrap_url: Option<url2::Url2>,
+    /// Override the relay server URL for this space. When set, this relay will
+    /// be dynamically added to the iroh endpoint when the space is created.
+    #[serde(default)]
+    #[schemars(schema_with = "optional_url2_schema")]
+    pub relay_url: Option<url2::Url2>,
+    /// Override the base64-encoded authentication material for the bootstrap
+    /// service for this space. Required when the space's bootstrap server
+    /// uses a different auth credential than the conductor default.
+    #[serde(default)]
+    pub base64_auth_material: Option<String>,
+
+    /// Standard base64 authentication material for this space's relay.
+    ///
+    /// Copied onto the cell override when the app does not set it. Holochain's
+    /// field name is `base64_relay_auth_material`; the p2p actor writes it to
+    /// Kitsune2's `auth_material_relay_base64` for `configure_for_space`.
+    /// Kitsune reads that key only from a per-space override, not from the
+    /// global module config. The conductor-wide `base64_auth_material_relay`
+    /// stays on the transport builder.
+    ///
+    /// It is used only together with a relay URL for the space, from
+    /// [`Self::relay_url`] or the app manifest; without one it is ignored
+    /// (the conductor logs a warning), and the conductor-wide relay never
+    /// receives it.
+    ///
+    /// When this is `None`, [`Self::base64_auth_material`] is used instead
+    /// (one login for a bootstrap and relay pair). URLs are not compared:
+    /// whatever relay is in effect for the space, from the app manifest or
+    /// from this override, receives it.
+    #[serde(default)]
+    pub base64_relay_auth_material: Option<String>,
+}
+
+impl std::fmt::Debug for SpaceNetworkOverride {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpaceNetworkOverride")
+            .field("bootstrap_url", &self.bootstrap_url)
+            .field("relay_url", &self.relay_url)
+            .field(
+                "base64_auth_material",
+                &redacted_auth(&self.base64_auth_material),
+            )
+            .field(
+                "base64_relay_auth_material",
+                &redacted_auth(&self.base64_relay_auth_material),
+            )
+            .finish()
+    }
+}
+
+fn redacted_auth(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "<redacted>")
+}
+
+impl SpaceNetworkOverride {
+    /// Fill any unset cell override from this conductor space override.
+    ///
+    /// Values already present on `merged` (from the app manifest) win and are
+    /// taken as they are. Auth fields are not on the app manifest, so they
+    /// arrive only through this path. When no relay credential is set here,
+    /// the bootstrap credential is used as the relay credential.
+    pub fn fill_cell_overrides(
+        &self,
+        merged: &mut holochain_types::cell_config_overrides::CellConfigOverrides,
+    ) {
+        if merged.bootstrap_url.is_none() {
+            merged.bootstrap_url = self.bootstrap_url.as_ref().map(|u| u.to_string());
+        }
+        if merged.relay_url.is_none() {
+            merged.relay_url = self.relay_url.as_ref().map(|u| u.to_string());
+        }
+        if merged.base64_auth_material.is_none() {
+            merged.base64_auth_material = self.base64_auth_material.clone();
+        }
+        if merged.base64_relay_auth_material.is_none() {
+            merged.base64_relay_auth_material = self
+                .base64_relay_auth_material
+                .clone()
+                .or_else(|| self.base64_auth_material.clone());
+        }
+    }
+}
+
 /// All the network config information for the conductor.
 #[derive(Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -362,6 +473,27 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub report: ReportConfig,
 
+    /// Per-space network configuration overrides, keyed by DNA hash (base64).
+    ///
+    /// Allows configuring different bootstrap and relay servers, and per-space
+    /// bootstrap and relay auth material, for specific DNA spaces. Overrides specified
+    /// here take effect as a fallback when the app manifest does not provide
+    /// its own override.
+    ///
+    /// Example:
+    /// ```yaml
+    /// space_overrides:
+    ///   "uhC0k...base64DnaHash...":
+    ///     bootstrap_url: https://special-bootstrap.example.com
+    ///   "uhC0k...anotherDnaHash...":
+    ///     bootstrap_url: https://other-bootstrap.example.com
+    ///     relay_url: https://other-relay.example.com
+    ///     base64_auth_material: dGVzdA==
+    ///     base64_relay_auth_material: cmVsYXk=
+    /// ```
+    #[serde(default)]
+    pub space_overrides: HashMap<String, SpaceNetworkOverride>,
+
     /// Use this advanced field to directly configure kitsune2.
     ///
     /// The above options actually just set specific values in this config.
@@ -395,6 +527,7 @@ impl Default for NetworkConfig {
             request_timeout_s: default_request_timeout_s(),
             target_arc_factor: default_target_arc_factor(),
             report: Default::default(),
+            space_overrides: HashMap::new(),
             advanced: None,
             #[cfg(feature = "test-utils")]
             disable_bootstrap: false,
@@ -436,6 +569,7 @@ impl std::fmt::Debug for NetworkConfig {
         s.field("request_timeout_s", &self.request_timeout_s);
         s.field("target_arc_factor", &self.target_arc_factor);
         s.field("report", &self.report);
+        s.field("space_overrides", &self.space_overrides);
         s.field("advanced", &self.advanced);
         #[cfg(feature = "test-utils")]
         {
@@ -1148,6 +1282,160 @@ admin_interfaces:
                 }
             })
         );
+    }
+
+    #[test]
+    fn config_space_overrides() {
+        let yaml = r#"---
+    data_root_path: /path/to/env
+    keystore:
+      type: danger_test_keystore
+    network:
+      bootstrap_url: https://default-boot.tld
+      relay_url: https://relay.tld
+      space_overrides:
+        "uhC0kDnaHash1":
+          bootstrap_url: https://special-boot.tld
+        "uhC0kDnaHash2":
+          bootstrap_url: https://other-boot.tld
+          relay_url: https://other-relay.tld
+        "uhC0kDnaHash3":
+          bootstrap_url: https://authed-boot.tld
+          base64_auth_material: dGVzdA==
+          relay_url: https://authed-relay.tld/relay
+          base64_relay_auth_material: cmVsYXk=
+    "#;
+        let result: ConductorConfig = config_from_yaml(yaml).unwrap();
+        assert_eq!(result.network.space_overrides.len(), 3);
+
+        let override1 = result.network.space_overrides.get("uhC0kDnaHash1").unwrap();
+        assert_eq!(
+            override1.bootstrap_url.as_ref().unwrap().as_str(),
+            "https://special-boot.tld/"
+        );
+        assert!(override1.relay_url.is_none());
+        assert!(override1.base64_auth_material.is_none());
+        assert!(override1.base64_relay_auth_material.is_none());
+
+        let override2 = result.network.space_overrides.get("uhC0kDnaHash2").unwrap();
+        assert_eq!(
+            override2.bootstrap_url.as_ref().unwrap().as_str(),
+            "https://other-boot.tld/"
+        );
+        assert_eq!(
+            override2.relay_url.as_ref().unwrap().as_str(),
+            "https://other-relay.tld/"
+        );
+        assert!(override2.base64_relay_auth_material.is_none());
+
+        let override3 = result.network.space_overrides.get("uhC0kDnaHash3").unwrap();
+        assert_eq!(
+            override3.bootstrap_url.as_ref().unwrap().as_str(),
+            "https://authed-boot.tld/"
+        );
+        assert_eq!(override3.base64_auth_material.as_ref().unwrap(), "dGVzdA==");
+        assert_eq!(
+            override3.relay_url.as_ref().unwrap().as_str(),
+            "https://authed-relay.tld/relay"
+        );
+        assert_eq!(
+            override3.base64_relay_auth_material.as_deref(),
+            Some("cmVsYXk=")
+        );
+    }
+
+    #[test]
+    fn space_override_fills_relay_auth_without_clobbering_app_values() {
+        use holochain_types::cell_config_overrides::CellConfigOverrides;
+
+        let conductor = SpaceNetworkOverride {
+            bootstrap_url: Some(url2::url2!("https://conductor-boot.tld")),
+            relay_url: Some(url2::url2!("https://conductor-relay.tld")),
+            base64_auth_material: Some("Y29uZHVjdG9y".to_string()),
+            base64_relay_auth_material: Some("cmVsYXk=".to_string()),
+        };
+        let mut merged = CellConfigOverrides {
+            bootstrap_url: Some("https://app-boot.tld".to_string()),
+            base64_auth_material: Some("YXBw".to_string()),
+            ..Default::default()
+        };
+        conductor.fill_cell_overrides(&mut merged);
+        assert_eq!(
+            merged.bootstrap_url.as_deref(),
+            Some("https://app-boot.tld")
+        );
+        assert_eq!(merged.base64_auth_material.as_deref(), Some("YXBw"));
+        assert_eq!(
+            merged.relay_url.as_deref(),
+            Some("https://conductor-relay.tld/")
+        );
+        assert_eq!(
+            merged.base64_relay_auth_material.as_deref(),
+            Some("cmVsYXk=")
+        );
+    }
+
+    #[test]
+    fn space_override_uses_bootstrap_credential_for_relay_when_unset() {
+        use holochain_types::cell_config_overrides::CellConfigOverrides;
+
+        let conductor = SpaceNetworkOverride {
+            bootstrap_url: None,
+            relay_url: Some(url2::url2!("https://gated-relay.tld")),
+            base64_auth_material: Some("Ym9vdA==".to_string()),
+            base64_relay_auth_material: None,
+        };
+        let mut merged = CellConfigOverrides::default();
+        conductor.fill_cell_overrides(&mut merged);
+        assert_eq!(
+            merged.base64_relay_auth_material.as_deref(),
+            Some("Ym9vdA==")
+        );
+    }
+
+    #[test]
+    fn space_override_debug_redacts_auth_material() {
+        let bootstrap_secret = "super-secret-bootstrap-token-9f3a";
+        let relay_secret = "super-secret-relay-token-9f3a";
+        let over = SpaceNetworkOverride {
+            bootstrap_url: Some(url2::url2!("https://boot.example")),
+            relay_url: Some(url2::url2!("https://relay.example")),
+            base64_auth_material: Some(bootstrap_secret.to_string()),
+            base64_relay_auth_material: Some(relay_secret.to_string()),
+        };
+
+        let rendered = format!("{over:?}");
+        assert!(
+            !rendered.contains(bootstrap_secret),
+            "bootstrap secret leaked into Debug: {rendered}"
+        );
+        assert!(
+            !rendered.contains(relay_secret),
+            "relay secret leaked into Debug: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug should mark a set secret as redacted: {rendered}"
+        );
+        assert!(
+            rendered.contains("relay.example"),
+            "relay URL is not a secret and stays visible: {rendered}"
+        );
+    }
+
+    #[test]
+    fn config_without_space_overrides_still_works() {
+        // Existing configs without space_overrides should parse fine
+        let yaml = r#"---
+    data_root_path: /path/to/env
+    keystore:
+      type: danger_test_keystore
+    network:
+      bootstrap_url: https://default-boot.tld
+      relay_url: https://relay.tld
+    "#;
+        let result: ConductorConfig = config_from_yaml(yaml).unwrap();
+        assert!(result.network.space_overrides.is_empty());
     }
 
     #[test]
