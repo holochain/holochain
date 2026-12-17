@@ -406,3 +406,31 @@ async fn handle_client_close() {
         .expect("Error joining the signal sender task")
         .expect("Other error than WebsocketClosed while sending signals");
 }
+
+#[tokio::test]
+async fn accepted_connections_have_nagle_disabled() {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = tokio::spawn(tokio::net::TcpStream::connect(addr));
+
+    let (stream, _addr) = accept_tcp(&listener).await.unwrap();
+
+    assert!(stream.nodelay().unwrap());
+    client.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn outgoing_connections_have_nagle_disabled() {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { listener.accept().await });
+
+    let stream = connect_tcp(addr).await.unwrap();
+
+    assert!(stream.nodelay().unwrap());
+    server.await.unwrap().unwrap();
+}
