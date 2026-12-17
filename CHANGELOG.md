@@ -14,6 +14,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bump holonix rust version to 1.71.1. [\#2660](https://github.com/holochain/holochain/pull/2660)
 - Add `override` to `devSells.holonix` and `packages.holochain` [\#2862](https://github.com/holochain/holochain/pull/2862)
 
+# 20261214.120218
+
+## [hcterm-0.8.0-dev.19](crates/hcterm/CHANGELOG.md#0.8.0-dev.19)
+
+## [holochain\_cli-0.8.0-dev.20](crates/holochain_cli/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_cli\_client-0.8.0-dev.20](crates/holochain_cli_client/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_cli\_sandbox-0.8.0-dev.20](crates/holochain_cli_sandbox/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_client-0.10.0-dev.19](crates/holochain_client/CHANGELOG.md#0.10.0-dev.19)
+
+## [holochain-0.8.0-dev.19](crates/holochain/CHANGELOG.md#0.8.0-dev.19)
+
+- Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with “database is locked” while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
+
+## [holochain\_cascade-0.8.0-dev.19](crates/holochain_cascade/CHANGELOG.md#0.8.0-dev.19)
+
+## [holochain\_p2p-0.8.0-dev.19](crates/holochain_p2p/CHANGELOG.md#0.8.0-dev.19)
+
+## [holochain\_state-0.8.0-dev.19](crates/holochain_state/CHANGELOG.md#0.8.0-dev.19)
+
+## [holochain\_data-0.8.0-dev.19](crates/holochain_data/CHANGELOG.md#0.8.0-dev.19)
+
 # 20261207.055111
 
 ## [hcterm-0.8.0-dev.18](crates/hcterm/CHANGELOG.md#0.8.0-dev.18)

@@ -31,6 +31,14 @@ impl DbRead<Dht> {
         scheduled_function::get_live_scheduled_functions(&mut *conn, author, now).await
     }
 
+    /// Return `true` if the store holds any scheduled-function row.
+    ///
+    /// Counts every row, for any author, whether or not it is live.
+    pub async fn any_scheduled_functions(&self) -> sqlx::Result<bool> {
+        let mut conn = self.timed_conn().await?;
+        scheduled_function::any_scheduled_functions(&mut *conn).await
+    }
+
     /// Return `true` if a scheduled-function row exists for the given
     /// `(author, zome_name, scheduled_fn)` tuple, regardless of liveness.
     pub async fn is_function_scheduled(

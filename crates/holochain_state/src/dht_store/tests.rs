@@ -3318,3 +3318,91 @@ async fn upsert_persisted_function_preserves_a_replacement() {
         .unwrap();
     assert_eq!(live, vec![(scheduled_fn, next_schedule, false)]);
 }
+
+fn every_minute() -> Option<Schedule> {
+    Some(Schedule::Persisted("0 * * * * * *".into()))
+}
+
+#[tokio::test]
+async fn may_have_scheduled_functions_is_false_until_the_store_writes_a_row() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    let read = store.as_read();
+    let author = agent(1);
+    let scheduled_fn = ScheduledFn::new("z".into(), "f".into());
+    assert!(!store.may_have_scheduled_functions().await.unwrap());
+    assert!(!read.may_have_scheduled_functions().await.unwrap());
+
+    store
+        .upsert_scheduled_function(&author, &scheduled_fn, &None, Timestamp::from_micros(50))
+        .await
+        .unwrap();
+    // Clones and read views share the answer.
+    assert!(store.may_have_scheduled_functions().await.unwrap());
+    assert!(store.clone().may_have_scheduled_functions().await.unwrap());
+    assert!(read.may_have_scheduled_functions().await.unwrap());
+
+    // The answer does not go back to `false` when the row is deleted.
+    store
+        .unschedule_function(&author, &scheduled_fn)
+        .await
+        .unwrap();
+    assert!(store.may_have_scheduled_functions().await.unwrap());
+}
+
+#[tokio::test]
+async fn may_have_scheduled_functions_is_set_by_a_persisted_only_upsert() {
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    assert!(!store.may_have_scheduled_functions().await.unwrap());
+
+    // With no row at the key, the persisted-only upsert inserts one.
+    let written = store
+        .upsert_persisted_scheduled_function(
+            &agent(1),
+            &ScheduledFn::new("z".into(), "f".into()),
+            &every_minute(),
+            Timestamp::from_micros(50),
+        )
+        .await
+        .unwrap();
+    assert_eq!(written, 1);
+    assert!(store.may_have_scheduled_functions().await.unwrap());
+}
+
+#[tokio::test]
+async fn may_have_scheduled_functions_finds_rows_written_before_the_first_check() {
+    // Stands in for rows persisted before a conductor restart: they are in the
+    // database before the store is first asked.
+    let store = DhtStore::new_test(dht_id()).await.unwrap();
+    store
+        .db
+        .upsert_scheduled_function(InsertScheduledFunction {
+            author: &agent(1),
+            zome_name: "z",
+            scheduled_fn: "f",
+            maybe_schedule: b"",
+            start_at: Timestamp::from_micros(1_000),
+            end_at: Timestamp::from_micros(2_000),
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    assert!(store.may_have_scheduled_functions().await.unwrap());
+}
+
+#[tokio::test]
+async fn may_have_scheduled_functions_is_separate_for_each_database() {
+    // Two databases of one DNA, as two conductors in one process have.
+    let empty = DhtStore::new_test(dht_id()).await.unwrap();
+    let scheduling = DhtStore::new_test(dht_id()).await.unwrap();
+    scheduling
+        .upsert_scheduled_function(
+            &agent(1),
+            &ScheduledFn::new("z".into(), "f".into()),
+            &None,
+            Timestamp::from_micros(50),
+        )
+        .await
+        .unwrap();
+    assert!(scheduling.may_have_scheduled_functions().await.unwrap());
+    assert!(!empty.may_have_scheduled_functions().await.unwrap());
+}

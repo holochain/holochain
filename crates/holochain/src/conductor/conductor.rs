@@ -75,7 +75,7 @@ use futures::future;
 use futures::future::FutureExt;
 use futures::future::TryFutureExt;
 use futures::stream::StreamExt;
-use holo_hash::DnaHash;
+use holo_hash::{DnaHash, DnaHashB64};
 use holochain_cascade::CascadeImpl;
 use holochain_conductor_api::conductor::KeystoreConfig;
 use holochain_conductor_api::state::AppInterfaceConfig;
@@ -1819,17 +1819,18 @@ mod restore_impls {
         // Required for gossip received during restore, otherwise it fails validation as DnaMissing
         conductor.load_wasms_into_ribosome_for_app(app).await?;
 
-        let config_override = Conductor::p2p_config_overrides(&app.manifest);
+        let app_config_override = Conductor::p2p_config_overrides(&app.manifest);
         let quorum = conductor.config.restore_chain_quorum;
 
         for cell_id in cell_ids {
+            // Same merge `enable_app` uses before join. The manifest carries
+            // URLs only; conductor `space_overrides` add this DNA's bootstrap,
+            // relay, and auth. The first join creates the Kitsune space.
+            let config_override =
+                conductor.resolve_cell_overrides(cell_id.dna_hash(), app_config_override.clone());
             let (cascade, dht_store, network, sys_validation_trigger) =
-                join_network_and_build_restore_cascade(
-                    &conductor,
-                    &cell_id,
-                    config_override.clone(),
-                )
-                .await?;
+                join_network_and_build_restore_cascade(&conductor, &cell_id, config_override)
+                    .await?;
 
             // Marks the cell as undergoing chain restore for the lifetime of this guard
             let _restoring_guard = RestoringCellGuard::new(conductor.clone(), cell_id.clone())?;
@@ -1915,9 +1916,10 @@ mod restore_impls {
     ///
     /// Joining the network is required, otherwise the cell wouldn't join until the app is enabled
     /// and any P2P query against it would fail. The joined network handle is returned so the caller
-    /// can leave it again if restore ends in permanent failure. `config_override` should be the
-    /// same value `enable_app` would later join with, so restore doesn't create the DNA's network
-    /// space with different config than the rest of the app expects.
+    /// can leave it again if restore ends in permanent failure. `config_override` is the per-cell
+    /// value `enable_app` joins with: the app manifest merged with this DNA's conductor
+    /// `space_overrides`, so restore does not create the space without that bootstrap, relay,
+    /// and auth.
     ///
     /// Also spawns (or reuses, if already running for this DNA) the sys/app validation, integration
     /// and validation-receipt consumers, and returns the sys-validation trigger. A restoring cell
@@ -2453,15 +2455,49 @@ mod app_status_impls {
     use holochain_types::cell_config_overrides::CellConfigOverrides;
 
     impl Conductor {
+        /// Resolve the effective [`CellConfigOverrides`] for a cell by merging:
+        /// 1. App manifest overrides (highest priority)
+        /// 2. Conductor `space_overrides` for this DNA hash (fallback)
+        ///
+        /// If neither source provides any overrides, returns the app_overrides as-is.
+        pub(super) fn resolve_cell_overrides(
+            &self,
+            dna_hash: &DnaHash,
+            app_overrides: Option<CellConfigOverrides>,
+        ) -> Option<CellConfigOverrides> {
+            let space_key = DnaHashB64::from(dna_hash.clone()).to_string();
+            let conductor_override = self.config.network.space_overrides.get(&space_key);
+
+            match (app_overrides, conductor_override) {
+                (Some(app), None) => Some(app),
+                (app, Some(conductor)) => {
+                    let mut merged = app.unwrap_or_default();
+                    conductor.fill_cell_overrides(&mut merged);
+                    if merged.base64_relay_auth_material.is_some() && merged.relay_url.is_none() {
+                        tracing::warn!(
+                            %space_key,
+                            "space override sets a relay credential but neither it nor the app manifest sets a relay_url; the credential is not used"
+                        );
+                    }
+                    if merged.is_overriding() {
+                        Some(merged)
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => None,
+            }
+        }
+
         /// Instantiate cells, add them to the conductor's state, then initialize them.
         pub(crate) async fn create_cells_and_startup(
             self: Arc<Self>,
             cell_ids: impl Iterator<Item = CellId>,
-            config_override: Option<CellConfigOverrides>,
+            app_config_override: Option<CellConfigOverrides>,
         ) -> ConductorResult<()> {
             let _resource_guard = self.dna_resource_lock.read().await;
             self.clone()
-                .create_cells_and_startup_inner(cell_ids, config_override)
+                .create_cells_and_startup_inner(cell_ids, app_config_override)
                 .await
         }
 
@@ -2469,11 +2505,12 @@ mod app_status_impls {
         pub(super) async fn create_cells_and_startup_inner(
             self: Arc<Self>,
             cell_ids: impl Iterator<Item = CellId>,
-            config_override: Option<CellConfigOverrides>,
+            app_config_override: Option<CellConfigOverrides>,
         ) -> ConductorResult<()> {
             let cells_to_create = cell_ids.map(|cell_id| {
                 let handle = self.clone();
-                let overrides = config_override.clone();
+                let overrides =
+                    handle.resolve_cell_overrides(cell_id.dna_hash(), app_config_override.clone());
                 async move { handle.clone().create_cell(&cell_id, overrides).await }
             });
             // Create cells with bounded parallelism (max 5 concurrent)
@@ -2496,7 +2533,8 @@ mod app_status_impls {
                 .values()
                 .enumerate()
                 .map(|(i, cell)| {
-                    let config_override = config_override.clone();
+                    let config_override = self
+                        .resolve_cell_overrides(cell.id().dna_hash(), app_config_override.clone());
                     let cell_id = cell.id().clone();
                     let agent_pubkey = cell_id.agent_pubkey().clone();
                     let holochain_p2p_dna = cell.holochain_p2p_dna().clone();
@@ -2692,6 +2730,10 @@ mod app_status_impls {
         }
 
         /// Get from [`AppManifest`] the [`CellConfigOverrides`] to apply when creating cells for the app.
+        ///
+        /// Manifests carry bootstrap and relay URLs only. Per-space auth,
+        /// including `base64_relay_auth_material`, is filled from the conductor
+        /// `space_overrides` in [`Self::resolve_cell_overrides`].
         pub(crate) fn p2p_config_overrides(manifest: &AppManifest) -> Option<CellConfigOverrides> {
             let mut overrides = CellConfigOverrides::default();
             match manifest {
