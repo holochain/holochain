@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## Unreleased
 
 - Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. Nagle's algorithm is now disabled (`TCP_NODELAY`) on websocket connections the conductor accepts and on outgoing connections made with `holochain_websocket`. \#6084
+- Fix the scheduler running three database statements for every running cell on each 100 ms tick when nothing is scheduled, which cost an idle conductor about 0.5 to 1 % of a core per cell; a cell whose DNA holds no scheduled function now skips the tick without a query. \#6093
+- A conductor can give one DNA space its own bootstrap server, relay, and relay credential, including when that cell joins the network to restore its source chain, while other spaces stay on the conductor defaults. App manifest bootstrap and relay URLs still take priority. \#6100
+- A space override's relay credential is used for that space's relay; when it is unset, the space's bootstrap credential is used. \#6100
+
+## 0.8.0-dev.19
+
+- Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with “database is locked” while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
+
+## 0.8.0-dev.18
+
+- Fix a persisted scheduled function that returns no next schedule deleting an ephemeral schedule requested for it while the invocation was running; only the persisted row is now removed, so the new request survives. \#6077
+- Fix a persisted scheduled function that returns a next schedule overwriting an ephemeral schedule requested for it while the invocation was running; the newer request is now left in place to run and returns the next schedule when it does. \#6077
+- Fixed a performance regression introduced in 0.7.0 where every zome call read and deserialized the agent’s whole source chain to check whether zome init had run, adding time proportional to chain length to each call. The init result is now cached per cell, and source chain queries (including the `query` host function) apply action-type and sequence-range filters in SQL instead of loading the whole chain. \#6060
+- Fix a scheduled function requested by a zome call being deleted without running when a scheduler pass listed the due rows before the call’s source-chain flush committed but deleted them after; scheduler passes now atomically claim the ephemeral schedules they dispatch, so a schedule committed during a pass is dispatched by that pass or survives to the next one. \#6077
 
 ## 0.8.0-dev.17
 

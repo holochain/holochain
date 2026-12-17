@@ -17,6 +17,17 @@ impl TxRead<Dht> {
         scheduled_function::get_expired_persisted_scheduled_functions(self.conn_mut(), author, now)
             .await
     }
+
+    /// Return live persisted (non-ephemeral) scheduled-function rows for
+    /// `author` at `now`, ordered by `start_at ASC`.
+    pub async fn get_live_persisted_scheduled_functions(
+        &mut self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> sqlx::Result<Vec<(String, String, Vec<u8>)>> {
+        scheduled_function::get_live_persisted_scheduled_functions(self.conn_mut(), author, now)
+            .await
+    }
 }
 
 impl TxWrite<Dht> {
@@ -26,6 +37,17 @@ impl TxWrite<Dht> {
         f: InsertScheduledFunction<'_>,
     ) -> sqlx::Result<u64> {
         scheduled_function::upsert_scheduled_function(self.conn_mut(), f).await
+    }
+
+    /// Delete and return the live ephemeral scheduled-function rows for
+    /// `author` at `now`, ordered by `start_at ASC`.
+    pub async fn take_live_ephemeral_scheduled_functions(
+        &mut self,
+        author: &AgentPubKey,
+        now: Timestamp,
+    ) -> sqlx::Result<Vec<(String, String, Vec<u8>)>> {
+        scheduled_function::take_live_ephemeral_scheduled_functions(self.conn_mut(), author, now)
+            .await
     }
 
     /// Delete the scheduled-function row for the given `(author, zome_name, scheduled_fn)` tuple.
