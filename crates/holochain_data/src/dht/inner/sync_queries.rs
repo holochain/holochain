@@ -97,7 +97,21 @@ async fn hashes_per_statement(conn: &mut SqliteConnection) -> sqlx::Result<usize
             *BOUND_PARAMETER_CAP.get_or_init(|| cap)
         }
     };
-    Ok((cap / BINDS_PER_HASH).max(1))
+    hashes_per_statement_for_cap(cap)
+}
+
+/// The number of hashes that fit in one statement under a bound-parameter cap
+/// of `cap`.
+///
+/// Returns an error if the cap leaves no room for a single hash, because no
+/// by-hash read can run on such a build.
+fn hashes_per_statement_for_cap(cap: usize) -> sqlx::Result<usize> {
+    match cap / BINDS_PER_HASH {
+        0 => Err(sqlx::Error::Protocol(format!(
+            "SQLite binds at most {cap} parameters per statement, but a by-hash read needs at least {BINDS_PER_HASH}"
+        ))),
+        hashes => Ok(hashes),
+    }
 }
 
 /// De-duplicate `hashes`, keeping first-seen order.
@@ -1509,6 +1523,17 @@ mod tests {
             hashes_per_statement(&mut conn).await.unwrap(),
             cap / BINDS_PER_HASH
         );
+    }
+
+    #[test]
+    fn bound_parameter_cap_too_small_for_one_hash_is_an_error() {
+        for cap in 0..BINDS_PER_HASH {
+            assert!(
+                hashes_per_statement_for_cap(cap).is_err(),
+                "cap {cap} leaves no room for a hash"
+            );
+        }
+        assert_eq!(hashes_per_statement_for_cap(BINDS_PER_HASH).unwrap(), 1);
     }
 
     #[tokio::test]
