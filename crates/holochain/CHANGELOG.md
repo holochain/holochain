@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. \#6084
 - Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with "database is locked" while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
 - Fix invalid chain fork warrants that use the same action hash as proof.
 
