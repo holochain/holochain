@@ -14,6 +14,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bump holonix rust version to 1.71.1. [\#2660](https://github.com/holochain/holochain/pull/2660)
 - Add `override` to `devSells.holonix` and `packages.holochain` [\#2862](https://github.com/holochain/holochain/pull/2862)
 
+# 20261218.103043
+
+## [hcterm-0.7.3-rc.0](crates/hcterm/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_cli-0.7.3-rc.0](crates/holochain_cli/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_cli\_bundle-0.7.3-rc.0](crates/holochain_cli_bundle/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_cli\_client-0.7.3-rc.0](crates/holochain_cli_client/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_cli\_sandbox-0.7.3-rc.0](crates/holochain_cli_sandbox/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_client-0.9.3-rc.0](crates/holochain_client/CHANGELOG.md#0.9.3-rc.0)
+
+## [holochain-0.7.3-rc.0](crates/holochain/CHANGELOG.md#0.7.3-rc.0)
+
+- Fix the scheduler running three database statements for every running cell on each 100 ms tick when nothing is scheduled, which cost an idle conductor about 0.5 to 1 % of a core per cell; a cell whose DNA holds no scheduled function now skips the tick without a query. \#6093
+- Fix gossip between peers stalling with a `too many SQL variables` error when one peer offers more than about 10,900 op ids in a single exchange. The conductor checked every offered id in one SQL statement, which exceeded SQLite’s limit on bound parameters, so the exchange was dropped and offered again each round; peers with a large set of ops to exchange never synced and their storage arcs stayed empty. The check, and the reads that serve requested ops, now handle any number of op ids. \#6062
+- Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. \#6084
+- Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with “database is locked” while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
+- Fix invalid chain fork warrants that use the same action hash as proof.
+
+## [holochain\_cascade-0.7.3-rc.0](crates/holochain_cascade/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_conductor\_config-0.7.3-rc.0](crates/holochain_conductor_config/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_metrics-0.7.3-rc.0](crates/holochain_metrics/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_wasm\_test\_utils-0.7.3-rc.0](crates/holochain_wasm_test_utils/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_websocket-0.7.3-rc.0](crates/holochain_websocket/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_p2p-0.7.3-rc.0](crates/holochain_p2p/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_state-0.7.3-rc.0](crates/holochain_state/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_data-0.7.3-rc.0](crates/holochain_data/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_conductor\_api-0.7.3-rc.0](crates/holochain_conductor_api/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_keystore-0.7.3-rc.0](crates/holochain_keystore/CHANGELOG.md#0.7.3-rc.0)
+
+## [holochain\_types-0.7.3-rc.0](crates/holochain_types/CHANGELOG.md#0.7.3-rc.0)
+
 # 20261203.063518
 
 ## [hcterm-0.7.2](crates/hcterm/CHANGELOG.md#0.7.2)

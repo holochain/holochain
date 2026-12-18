@@ -1,6 +1,6 @@
 [package]
 name = "holochain_types"
-version = "0.7.2"
+version = "0.7.3-rc.0"
 description = "Holochain common types"
 license = "Apache-2.0"
 repository = "https://github.com/holochain/holochain"
