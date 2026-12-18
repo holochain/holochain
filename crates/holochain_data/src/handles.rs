@@ -134,6 +134,23 @@ impl<I: DatabaseIdentifier> DbWrite<I> {
             write_txn_metric: self.0.write_txn_metric.clone(),
         })
     }
+
+    /// Begin a read-write transaction that holds the database write lock
+    /// from the start.
+    ///
+    /// Use this for a transaction that reads and then writes based on what
+    /// it read. SQLite refuses the write of a transaction that began as a
+    /// reader when another connection committed after its first read, and
+    /// the busy timeout does not apply to that refusal. Taking the write
+    /// lock up front makes other writers wait for this transaction instead.
+    pub async fn begin_immediate(&self) -> sqlx::Result<TxWrite<I>> {
+        let tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        Ok(TxWrite {
+            inner: TxRead::new(tx, self.0.identifier.clone()),
+            start: std::time::Instant::now(),
+            write_txn_metric: self.0.write_txn_metric.clone(),
+        })
+    }
 }
 
 /// A read-only database transaction handle.
