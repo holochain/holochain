@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Fix gossip between peers stalling with a `too many SQL variables` error when one peer offers more than about 10,900 op ids in a single exchange. The conductor checked every offered id in one SQL statement, which exceeded SQLite's limit on bound parameters, so the exchange was dropped and offered again each round; peers with a large set of ops to exchange never synced and their storage arcs stayed empty. The check, and the reads that serve requested ops, now handle any number of op ids. \#6062
 - Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. \#6084
 - Fix `enable_app`, `disable_app`, `install_app` and `uninstall_app` failing immediately with "database is locked" while zome calls run. The conductor state update now takes the database write lock before it reads the state, so it waits for other writers. \#6098
 - Fix invalid chain fork warrants that use the same action hash as proof.
