@@ -487,6 +487,9 @@ impl SourceChain<DbWrite<Dht>> {
             // Scheduled functions flushed from the scratch are always written
             // with `maybe_schedule = None`.
             // None => start=now, end=Timestamp::max(), ephemeral=true.
+            if !scheduled_fns.is_empty() {
+                self.dht_store.note_scheduled_function_write();
+            }
             for scheduled_fn in &scheduled_fns {
                 let maybe_schedule_blob =
                     serialize_maybe_schedule_none().map_err(SourceChainError::other)?;
@@ -3128,6 +3131,25 @@ mod tests {
             "store head must advance by exactly one, not fork"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn flush_of_a_scheduled_fn_marks_the_store() -> SourceChainResult<()> {
+        let TestCase {
+            chain, dht_store, ..
+        } = TestCase::new().await;
+        assert!(!dht_store.may_have_scheduled_functions().await?);
+
+        chain
+            .scratch()
+            .apply(|scratch| {
+                scratch.add_scheduled_fn(ScheduledFn::new("z".into(), "f".into()));
+            })
+            .unwrap();
+        chain.flush(vec![DhtArc::Empty]).await?;
+
+        assert!(dht_store.may_have_scheduled_functions().await?);
         Ok(())
     }
 
