@@ -2,6 +2,12 @@
 
 This file documents results of release tests as described in the [Holochain release process](RELEASE.md).
 
+## 2026-12-21: v0.7.3-rc.0
+
+*Success*
+- Ran a standard smoke test with 3 nodes.
+- All checks passed
+
 ## 2026-12-03: v0.7.2-rc.0
 
 *Success*
