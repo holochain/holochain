@@ -14,6 +14,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bump holonix rust version to 1.71.1. [\#2660](https://github.com/holochain/holochain/pull/2660)
 - Add `override` to `devSells.holonix` and `packages.holochain` [\#2862](https://github.com/holochain/holochain/pull/2862)
 
+# 20261221.034152
+
+## [hcterm-0.8.0-dev.20](crates/hcterm/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_cli-0.8.0-dev.21](crates/holochain_cli/CHANGELOG.md#0.8.0-dev.21)
+
+## [holochain\_cli\_bundle-0.8.0-dev.16](crates/holochain_cli_bundle/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_cli\_client-0.8.0-dev.21](crates/holochain_cli_client/CHANGELOG.md#0.8.0-dev.21)
+
+## [holochain\_cli\_sandbox-0.8.0-dev.21](crates/holochain_cli_sandbox/CHANGELOG.md#0.8.0-dev.21)
+
+## [holochain\_client-0.10.0-dev.20](crates/holochain_client/CHANGELOG.md#0.10.0-dev.20)
+
+## [holochain-0.8.0-dev.20](crates/holochain/CHANGELOG.md#0.8.0-dev.20)
+
+- Fix gossip between peers stalling with a `too many SQL variables` error when one peer offers more than about 10,900 op ids in a single exchange. The conductor checked every offered id in one SQL statement, which exceeded SQLite’s limit on bound parameters, so the exchange was dropped and offered again each round; peers with a large set of ops to exchange never synced and their storage arcs stayed empty. The check, and the reads that serve requested ops, now handle any number of op ids. \#6062
+- Fix app and admin websocket messages being delayed by about 40 ms when both sides send on the same connection, for example signals arriving at a client that is also making zome calls. \#6084
+- Fix the scheduler running three database statements for every running cell on each 100 ms tick when nothing is scheduled, which cost an idle conductor about 0.5 to 1 % of a core per cell; a cell whose DNA holds no scheduled function now skips the tick without a query. \#6093
+- A conductor can give one DNA space its own bootstrap server, relay, and relay credential, including when that cell joins the network to restore its source chain, while other spaces stay on the conductor defaults. App manifest bootstrap and relay URLs still take priority. \#6100
+- A space override’s relay credential is used for that space’s relay; when it is unset, the space’s bootstrap credential is used. \#6100
+
+## [holochain\_cascade-0.8.0-dev.20](crates/holochain_cascade/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_conductor\_config-0.8.0-dev.16](crates/holochain_conductor_config/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_wasm\_test\_utils-0.8.0-dev.16](crates/holochain_wasm_test_utils/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_websocket-0.8.0-dev.16](crates/holochain_websocket/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_p2p-0.8.0-dev.20](crates/holochain_p2p/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_state-0.8.0-dev.20](crates/holochain_state/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_data-0.8.0-dev.20](crates/holochain_data/CHANGELOG.md#0.8.0-dev.20)
+
+## [holochain\_conductor\_api-0.8.0-dev.16](crates/holochain_conductor_api/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_keystore-0.8.0-dev.16](crates/holochain_keystore/CHANGELOG.md#0.8.0-dev.16)
+
+## [holochain\_types-0.8.0-dev.16](crates/holochain_types/CHANGELOG.md#0.8.0-dev.16)
+
 # 20261214.120218
 
 ## [hcterm-0.8.0-dev.19](crates/hcterm/CHANGELOG.md#0.8.0-dev.19)
